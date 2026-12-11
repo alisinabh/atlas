@@ -8,6 +8,8 @@ pub const DEFAULT_DB_URL: &str =
 pub struct Config {
     pub db_variant: String,
     pub db_path: String,
+    /// Remove every other version of the database variant once a database is loaded
+    pub db_remove_old_versions: bool,
     pub update_interval: u64,
     pub host: String,
     pub port: u16,
@@ -48,6 +50,7 @@ impl Config {
         Ok(Self {
             db_variant: var("MAXMIND_DB_VARIANT", "GeoLite2-City"),
             db_path: var("DB_PATH", "/opt/atlas/db"),
+            db_remove_old_versions: parse(&get, "DB_REMOVE_OLD_VERSIONS", "false")?,
             update_interval: parse(&get, "DB_UPDATE_INTERVAL_SECONDS", "86400")?,
             host: var("HOST", "0.0.0.0"),
             port: parse(&get, "PORT", "8080")?,

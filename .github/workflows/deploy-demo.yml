@@ -21,3 +21,12 @@ jobs:
       - run: flyctl deploy --remote-only
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+      # A deploy leaves a stopped machine stopped, so it succeeds even when the
+      # new release cannot start. This request wakes the machine up and fails
+      # the workflow if the service does not come up.
+      - name: Smoke test
+        run: >
+          curl --fail --silent --show-error
+          --retry 10 --retry-delay 6 --retry-all-errors --max-time 20
+          https://atlas-rs.fly.dev/health

@@ -15,6 +15,7 @@ fn test_defaults() {
 
     assert_eq!(config.db_variant, "GeoLite2-City");
     assert_eq!(config.db_path, "/opt/atlas/db");
+    assert!(!config.db_remove_old_versions);
     assert_eq!(config.update_interval, 86400);
     assert_eq!(config.host, "0.0.0.0");
     assert_eq!(config.port, 8080);
@@ -31,6 +32,7 @@ fn test_overrides() {
     let config = config_from(&[
         ("MAXMIND_DB_VARIANT", "GeoLite2-ASN"),
         ("DB_PATH", "/tmp/db"),
+        ("DB_REMOVE_OLD_VERSIONS", "true"),
         ("DB_UPDATE_INTERVAL_SECONDS", "60"),
         ("HOST", "127.0.0.1"),
         ("PORT", "9000"),
@@ -47,6 +49,7 @@ fn test_overrides() {
 
     assert_eq!(config.db_variant, "GeoLite2-ASN");
     assert_eq!(config.db_path, "/tmp/db");
+    assert!(config.db_remove_old_versions);
     assert_eq!(config.update_interval, 60);
     assert_eq!(config.host, "127.0.0.1");
     assert_eq!(config.port, 9000);
@@ -67,6 +70,7 @@ fn test_invalid_values() {
         ("PORT", "70000"),
         ("DB_UPDATE_INTERVAL_SECONDS", "-1"),
         ("SWAGGER_UI_ENABLED", "yes"),
+        ("DB_REMOVE_OLD_VERSIONS", "yes"),
         ("LOOKUP_CACHE_MAX_AGE_SECONDS", "-1"),
         ("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "yes"),
     ] {

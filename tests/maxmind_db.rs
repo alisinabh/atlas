@@ -74,11 +74,182 @@ async fn test_init_loads_existing_db_without_download() {
     let dir = temp_db_dir(CITY_VARIANT);
     let server = server_with(ResponseTemplate::new(500), 0).await;
 
-    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri()))
-        .await
-        .unwrap();
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+}
+
+/// A database directory holding older versions and things that are not ours to remove: other
+/// variants and anything that is not a version directory
+fn temp_db_dir_with_leftovers() -> TempDir {
+    let dir = temp_db_dir(CITY_VARIANT);
+    for name in [
+        "GeoIP2-City-Test_0",
+        "GeoIP2-City-Test_00",
+        "GeoIP2-City-Test-Extra_0",
+        "GeoIP2-Country-Test_0",
+        "unrelated",
+    ] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        std::fs::write(dir.path().join(name).join("data"), b"old").unwrap();
+    }
+    std::fs::write(dir.path().join("GeoIP2-City-Test_0.txt"), b"a file").unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn test_init_keeps_older_versions_by_default() {
+    let dir = temp_db_dir_with_leftovers();
+    let before = dir_names(dir.path());
+    let server = server_with(ResponseTemplate::new(500), 0).await;
+
+    MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(dir_names(dir.path()), before);
+}
+
+/// Superseded versions pile up until the disk is full unless they are removed
+#[tokio::test]
+async fn test_init_removes_older_versions_when_enabled() {
+    let dir = temp_db_dir_with_leftovers();
+    let server = server_with(ResponseTemplate::new(500), 0).await;
+
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        true,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        dir_names(dir.path()),
+        vec![
+            "GeoIP2-City-Test-Extra_0",
+            "GeoIP2-City-Test_0.txt",
+            "GeoIP2-City-Test_1",
+            "GeoIP2-Country-Test_0",
+            "unrelated",
+        ]
+    );
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+}
+
+/// Makes a directory's content impossible to remove until dropped (unless running as root)
+#[cfg(unix)]
+struct ReadOnlyDir(std::path::PathBuf);
+
+#[cfg(unix)]
+impl ReadOnlyDir {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self::set_mode(&path, 0o555);
+        Self(path)
+    }
+
+    fn set_mode(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnlyDir {
+    fn drop(&mut self) {
+        // Lets the temp dir clean up after itself
+        Self::set_mode(&self.0, 0o755);
+    }
+}
+
+/// An old version that can't be removed is logged and skipped, the service still starts
+#[cfg(unix)]
+#[tokio::test]
+async fn test_init_continues_when_an_old_version_cannot_be_removed() {
+    let dir = temp_db_dir_with_leftovers();
+    let _read_only = ReadOnlyDir::new(dir.path().join("GeoIP2-City-Test_0"));
+    let server = server_with(ResponseTemplate::new(500), 0).await;
+
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        true,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+    // The remaining old versions are still removed
+    assert!(!dir.path().join("GeoIP2-City-Test_00").exists());
+}
+
+/// Same for the version an update has just replaced
+#[cfg(unix)]
+#[tokio::test]
+async fn test_update_continues_when_the_stale_version_cannot_be_removed() {
+    let dir = temp_db_dir(CITY_VARIANT);
+    let server = server_with(
+        common::archive_response(NEW_DIR, make_archive(NEW_DIR, CITY_VARIANT, &city_mmdb())),
+        1,
+    )
+    .await;
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
+    let _read_only = ReadOnlyDir::new(dir.path().join("GeoIP2-City-Test_1"));
+
+    db.update_db(0).await.unwrap();
+
+    assert_eq!(db.current().base_path, dir.path().join(NEW_DIR));
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+}
+
+/// Even when enabled, nothing is removed while no database could be loaded
+#[tokio::test]
+async fn test_init_keeps_older_versions_when_it_fails() {
+    let dir = TempDir::new().unwrap();
+    for name in ["GeoIP2-City-Test_0", "GeoIP2-City-Test_1"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        std::fs::write(
+            dir.path().join(name).join(format!("{CITY_VARIANT}.mmdb")),
+            b"garbage",
+        )
+        .unwrap();
+    }
+    let server = server_with(ResponseTemplate::new(500), 1).await;
+
+    let result = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        true,
+    )
+    .await;
+
+    assert!(result.is_err());
+    assert_eq!(
+        dir_names(dir.path()),
+        vec!["GeoIP2-City-Test_0", "GeoIP2-City-Test_1"]
+    );
 }
 
 #[tokio::test]
@@ -95,6 +266,7 @@ async fn test_init_downloads_into_missing_dir() {
         CITY_VARIANT,
         db_path.to_str().unwrap(),
         download_config(&server.uri()),
+        false,
     )
     .await
     .unwrap();
@@ -108,9 +280,14 @@ async fn test_init_downloads_into_missing_dir() {
 async fn test_init_without_credentials_fails() {
     let dir = TempDir::new().unwrap();
 
-    let err = MaxmindDB::init(CITY_VARIANT, path_str(&dir), DownloadConfig::default())
-        .await
-        .unwrap_err();
+    let err = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        DownloadConfig::default(),
+        false,
+    )
+    .await
+    .unwrap_err();
 
     assert!(err.to_string().contains("MAXMIND_ACCOUNT_ID"), "{err}");
 }
@@ -127,9 +304,14 @@ async fn test_init_replaces_broken_db() {
     )
     .await;
 
-    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri()))
-        .await
-        .unwrap();
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(dir_names(dir.path()), vec![NEW_DIR]);
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
@@ -147,9 +329,14 @@ async fn test_init_replaces_broken_db_of_same_name() {
     )
     .await;
 
-    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri()))
-        .await
-        .unwrap();
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(db.current().base_path, broken);
     assert_eq!(dir_names(dir.path()), vec![NEW_DIR]);
@@ -165,9 +352,14 @@ async fn test_init_keeps_unloadable_db_without_credentials() {
     std::fs::create_dir(&seeded).unwrap();
     std::fs::write(seeded.join("misnamed.mmdb"), city_mmdb()).unwrap();
 
-    let err = MaxmindDB::init(CITY_VARIANT, path_str(&dir), DownloadConfig::default())
-        .await
-        .unwrap_err();
+    let err = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        DownloadConfig::default(),
+        false,
+    )
+    .await
+    .unwrap_err();
 
     assert!(err.to_string().contains("Failed to load"), "{err}");
     assert!(err.to_string().contains("MAXMIND_ACCOUNT_ID"), "{err}");
@@ -183,8 +375,13 @@ async fn test_init_keeps_broken_db_when_download_fails() {
     std::fs::write(broken.join(format!("{CITY_VARIANT}.mmdb")), b"garbage").unwrap();
     let server = server_with(ResponseTemplate::new(500), 1).await;
 
-    let result =
-        MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri())).await;
+    let result = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await;
 
     assert!(result.is_err());
     assert_eq!(dir_names(dir.path()), vec!["GeoIP2-City-Test_1"]);
@@ -193,9 +390,14 @@ async fn test_init_keeps_broken_db_when_download_fails() {
 #[tokio::test]
 async fn test_lookup_returns_none_for_special_ips() {
     let dir = temp_db_dir(CITY_VARIANT);
-    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), DownloadConfig::default())
-        .await
-        .unwrap();
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        DownloadConfig::default(),
+        false,
+    )
+    .await
+    .unwrap();
     let ips: Vec<IpAddr> = ["214.78.120.1", "10.0.0.1", "::ffff:127.0.0.1"]
         .iter()
         .map(|ip| ip.parse().unwrap())
@@ -213,9 +415,14 @@ async fn test_lookup_returns_none_for_special_ips() {
 async fn test_update_skips_when_db_is_too_new() {
     let dir = temp_db_dir(CITY_VARIANT);
     let server = server_with(ResponseTemplate::new(500), 0).await;
-    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri()))
-        .await
-        .unwrap();
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
 
     db.update_db(u64::MAX).await.unwrap();
 
@@ -230,15 +437,59 @@ async fn test_update_swaps_db_and_removes_stale() {
         1,
     )
     .await;
-    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri()))
-        .await
-        .unwrap();
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
     let old = db.current();
+    // A leftover from an earlier run, by default only the replaced version is removed
+    std::fs::create_dir(dir.path().join("GeoIP2-City-Test_0")).unwrap();
+    std::fs::create_dir(dir.path().join("GeoIP2-Country-Test_0")).unwrap();
 
     db.update_db(0).await.unwrap();
 
     assert_eq!(db.current().base_path, dir.path().join(NEW_DIR));
-    assert_eq!(dir_names(dir.path()), vec![NEW_DIR]);
+    assert_eq!(
+        dir_names(dir.path()),
+        vec!["GeoIP2-City-Test_0", NEW_DIR, "GeoIP2-Country-Test_0"]
+    );
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+    // In-flight readers holding the old database keep working
+    assert!(old.build_epoch() > 0);
+}
+
+#[tokio::test]
+async fn test_update_removes_all_older_versions_when_enabled() {
+    let dir = temp_db_dir(CITY_VARIANT);
+    let server = server_with(
+        common::archive_response(NEW_DIR, make_archive(NEW_DIR, CITY_VARIANT, &city_mmdb())),
+        1,
+    )
+    .await;
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        true,
+    )
+    .await
+    .unwrap();
+    let old = db.current();
+    // A leftover from an earlier run that was never cleaned up
+    std::fs::create_dir(dir.path().join("GeoIP2-City-Test_0")).unwrap();
+    std::fs::create_dir(dir.path().join("GeoIP2-Country-Test_0")).unwrap();
+
+    db.update_db(0).await.unwrap();
+
+    assert_eq!(db.current().base_path, dir.path().join(NEW_DIR));
+    assert_eq!(
+        dir_names(dir.path()),
+        vec![NEW_DIR, "GeoIP2-Country-Test_0"]
+    );
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
     // In-flight readers holding the old database keep working
     assert!(old.build_epoch() > 0);
@@ -252,9 +503,14 @@ async fn test_update_already_downloaded_is_noop() {
         1,
     )
     .await;
-    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri()))
-        .await
-        .unwrap();
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
 
     db.update_db(0).await.unwrap();
 
@@ -273,9 +529,14 @@ async fn test_update_with_broken_db_keeps_current_and_retries() {
         2,
     )
     .await;
-    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri()))
-        .await
-        .unwrap();
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
 
     assert!(db.update_db(0).await.is_err());
     // Not marked as downloaded, so the next update tries again
@@ -293,9 +554,14 @@ async fn test_update_with_broken_db_keeps_current_and_retries() {
 async fn test_update_with_server_error() {
     let dir = temp_db_dir(CITY_VARIANT);
     let server = server_with(ResponseTemplate::new(500), 1).await;
-    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri()))
-        .await
-        .unwrap();
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
 
     assert!(db.update_db(0).await.is_err());
     assert_eq!(dir_names(dir.path()), vec!["GeoIP2-City-Test_1"]);
