@@ -21,8 +21,9 @@ pub async fn init_db(
     db_path: &str,
     db_variant: &str,
     download: DownloadConfig,
+    remove_old_versions: bool,
 ) -> Result<web::Data<MaxmindDB>, BoxError> {
-    let maxmind_db = MaxmindDB::init(db_variant, db_path, download).await?;
+    let maxmind_db = MaxmindDB::init(db_variant, db_path, download, remove_old_versions).await?;
 
     Ok(web::Data::new(maxmind_db))
 }

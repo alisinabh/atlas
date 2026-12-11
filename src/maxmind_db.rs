@@ -26,6 +26,7 @@ pub struct MaxmindDB {
     pub variant: String,
     base_path: PathBuf,
     download: DownloadConfig,
+    remove_old_versions: bool,
 }
 
 #[derive(Debug)]
@@ -40,6 +41,7 @@ impl MaxmindDB {
         variant: &str,
         base_path: &str,
         download: DownloadConfig,
+        remove_old_versions: bool,
     ) -> Result<Self, BoxError> {
         let base_path = PathBuf::from(base_path);
         tokio::fs::create_dir_all(&base_path).await?;
@@ -70,13 +72,16 @@ impl MaxmindDB {
             }
         };
 
-        Self::remove_other_versions(variant, &base_path, &inner_db.base_path).await;
+        if remove_old_versions {
+            Self::remove_other_versions(variant, &base_path, &inner_db.base_path).await;
+        }
 
         Ok(Self {
             db: ArcSwap::from_pointee(inner_db),
             variant: variant.to_string(),
             base_path,
             download,
+            remove_old_versions,
         })
     }
 
@@ -204,8 +209,9 @@ impl MaxmindDB {
 
     /// Removes every database directory of `variant` except `active_db`.
     ///
-    /// Called once `active_db` is loaded: the other versions are superseded and would otherwise
-    /// pile up until the disk is full. Failures are logged, they must not take the service down.
+    /// Opt-in (`DB_REMOVE_OLD_VERSIONS`) and only called once `active_db` is loaded: leftovers
+    /// of failed updates otherwise pile up until the disk is full. Failures are logged, they
+    /// must not take the service down.
     async fn remove_other_versions(variant: &str, base_path: &Path, active_db: &Path) {
         let versions = match Self::list_versions(variant, base_path).await {
             Ok(versions) => versions,
@@ -257,7 +263,18 @@ impl UpdatableDB for MaxmindDB {
         self.db.store(Arc::new(latest_db));
 
         // Lookups in flight keep the stale database in memory, its files are no longer needed
-        Self::remove_other_versions(&self.variant, &self.base_path, &latest_db_path).await;
+        if self.remove_old_versions {
+            Self::remove_other_versions(&self.variant, &self.base_path, &latest_db_path).await;
+        } else {
+            println!(
+                "Removing stale database at {}",
+                stale_db.base_path.display()
+            );
+
+            if let Err(reason) = tokio::fs::remove_dir_all(&stale_db.base_path).await {
+                println!("Failed to remove stale database {reason:?}");
+            }
+        }
 
         Ok(())
     }

@@ -76,7 +76,8 @@ that atlas looks into.
 
 <!-- -->
 
-- `DB_PATH`: Default path to save databases in. Default is `/opt/atlas/db`. Atlas manages the `{MAXMIND_DB_VARIANT}_*` directories in it: once a database is loaded, older versions of the same variant are removed.
+- `DB_PATH`: Default path to save databases in. Default is `/opt/atlas/db`.
+- `DB_REMOVE_OLD_VERSIONS`: If set to `true`, every other `{MAXMIND_DB_VARIANT}_*` directory in `DB_PATH` is removed once a database is loaded, at startup and after each update. This keeps leftovers of failed updates from filling the disk. By default only the version that an update has just replaced is removed. Default is `false`.
 - `DB_UPDATE_INTERVAL_SECONDS`: How often to check for updates in seconds. Default is a day (86400s).
 - `HOST`: Host to serve Atlas API on. Default is `0.0.0.0`.
 - `PORT`: Port number to serve Atlas API on. Default is `8080`.

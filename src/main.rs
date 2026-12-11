@@ -16,12 +16,16 @@ async fn main() -> Result<()> {
             let config = load_config()?;
 
             // Load or Initialize MaxMind database
-            let maxmind_db_arc =
-                atlas_rs::init_db(&config.db_path, &config.db_variant, config.download)
-                    .await
-                    .map_err(|reason| {
-                        Error::other(format!("Failed to load/initialize database: {reason}"))
-                    })?;
+            let maxmind_db_arc = atlas_rs::init_db(
+                &config.db_path,
+                &config.db_variant,
+                config.download,
+                config.db_remove_old_versions,
+            )
+            .await
+            .map_err(|reason| {
+                Error::other(format!("Failed to load/initialize database: {reason}"))
+            })?;
 
             tokio::select! {
                 // Start Database Updater Daemon
@@ -41,11 +45,14 @@ async fn main() -> Result<()> {
         Some("init") => {
             let config = load_config()?;
 
-            atlas_rs::init_db(&config.db_path, &config.db_variant, config.download)
-                .await
-                .map_err(|reason| {
-                    Error::other(format!("Failed to initialize database: {reason}"))
-                })?;
+            atlas_rs::init_db(
+                &config.db_path,
+                &config.db_variant,
+                config.download,
+                config.db_remove_old_versions,
+            )
+            .await
+            .map_err(|reason| Error::other(format!("Failed to initialize database: {reason}")))?;
 
             println!("Database initiation was successful");
 

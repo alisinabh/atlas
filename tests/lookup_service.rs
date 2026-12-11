@@ -26,7 +26,7 @@ async fn setup_with(
         Response = ServiceResponse<impl MessageBody>,
     >,
 > {
-    let app_data = atlas_rs::init_db("tests-data/", variant, DownloadConfig::default())
+    let app_data = atlas_rs::init_db("tests-data/", variant, DownloadConfig::default(), false)
         .await
         .unwrap();
     let service = test::init_service(

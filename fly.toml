@@ -30,6 +30,7 @@ primary_region = 'yyz'
 [env]
   SWAGGER_UI_ENABLED = "true"
   DB_UPDATE_INTERVAL_SECONDS = "259200"
+  DB_REMOVE_OLD_VERSIONS = "true"
 
 [mounts]
   source = "atlas_db_data"
