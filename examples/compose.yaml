@@ -1,0 +1,32 @@
+# Atlas with Docker Compose.
+#
+#   MAXMIND_ACCOUNT_ID=... MAXMIND_LICENSE_KEY=... docker compose -f examples/compose.yaml up -d
+#   curl http://localhost:8080/geoip/lookup/city/8.8.8.8
+#
+# Other services in the same Compose project reach it at http://atlas:8080.
+
+services:
+  atlas:
+    # Pin a release instead of `latest`. Replace this tag with the newest stable release:
+    #   gh release view --repo alisinabh/atlas --json tagName --jq .tagName
+    #   https://github.com/alisinabh/atlas/releases/latest
+    image: alisinabh/atlas:v0.0.6
+    restart: unless-stopped
+    environment:
+      MAXMIND_ACCOUNT_ID: ${MAXMIND_ACCOUNT_ID:?set MAXMIND_ACCOUNT_ID}
+      MAXMIND_LICENSE_KEY: ${MAXMIND_LICENSE_KEY:?set MAXMIND_LICENSE_KEY}
+      # One database per instance. Add a second service for another edition, e.g. GeoLite2-ASN.
+      MAXMIND_DB_VARIANT: GeoLite2-City
+      DB_REMOVE_OLD_VERSIONS: "true"
+    volumes:
+      # Keeps the database across restarts, so it is not downloaded again each time.
+      - atlas-db:/opt/atlas/db
+    ports:
+      # Atlas has no authentication: publish it on localhost only, or drop this
+      # block if only other services in the project need it.
+      - "127.0.0.1:8080:8080"
+    # No `healthcheck:` here: the image has no shell, curl or wget to run one with.
+    # Check http://localhost:8080/health from outside the container instead.
+
+volumes:
+  atlas-db:

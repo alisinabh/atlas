@@ -1,0 +1,112 @@
+# Atlas on Kubernetes: one replica with a persistent volume for the database.
+#
+#   kubectl create secret generic atlas-maxmind \
+#     --from-literal=account-id=YOUR_ACCOUNT_ID \
+#     --from-literal=license-key=YOUR_LICENSE_KEY
+#   kubectl apply -f examples/kubernetes.yaml
+#
+# Other workloads in the namespace reach it at http://atlas:8080.
+# Atlas has no authentication, so do not expose this Service outside the cluster.
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: atlas-db
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: atlas
+  labels:
+    app: atlas
+spec:
+  # One instance per volume. For more replicas use a StatefulSet with a
+  # volumeClaimTemplate, so each replica gets its own database directory.
+  replicas: 1
+  strategy:
+    # The volume is ReadWriteOnce, so the old pod must stop before the new one starts.
+    type: Recreate
+  selector:
+    matchLabels:
+      app: atlas
+  template:
+    metadata:
+      labels:
+        app: atlas
+    spec:
+      securityContext:
+        # The image runs as 65534:65534. fsGroup makes the volume writable for it.
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+      containers:
+        - name: atlas
+          # Pin a release instead of `latest`. Replace this tag with the newest stable release:
+          #   gh release view --repo alisinabh/atlas --json tagName --jq .tagName
+          #   https://github.com/alisinabh/atlas/releases/latest
+          image: alisinabh/atlas:v0.0.6
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: MAXMIND_ACCOUNT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: atlas-maxmind
+                  key: account-id
+            - name: MAXMIND_LICENSE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: atlas-maxmind
+                  key: license-key
+            # One database per instance. Run a second Deployment for another
+            # edition, e.g. GeoLite2-ASN.
+            - name: MAXMIND_DB_VARIANT
+              value: GeoLite2-City
+            - name: DB_REMOVE_OLD_VERSIONS
+              value: "true"
+          volumeMounts:
+            - name: db
+              mountPath: /opt/atlas/db
+          # Atlas only starts listening once a database is loaded. On an empty
+          # volume that includes downloading it, so give the first start time.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+      volumes:
+        - name: db
+          persistentVolumeClaim:
+            claimName: atlas-db
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: atlas
+  labels:
+    app: atlas
+spec:
+  selector:
+    app: atlas
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
