@@ -1,11 +1,19 @@
+use crate::BoxError;
 use core::fmt;
+use flate2::read::GzDecoder;
 use futures_util::StreamExt;
-use std::env;
-use std::error::Error;
-use std::path::PathBuf;
+use std::io::BufReader;
+use std::net::IpAddr;
+use std::path::{Component, Path};
+use std::time::Duration;
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+
+pub const ARCHIVE_EXT: &str = ".tar.gz";
+const MMDB_EXT: &str = "mmdb";
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub struct AlreadyDownloaded;
@@ -18,13 +26,72 @@ impl fmt::Display for AlreadyDownloaded {
 
 impl std::error::Error for AlreadyDownloaded {}
 
+/// Only allows https, or http to loopback hosts, so credentials are never sent in clear text.
+///
+/// `allow_http` lifts that restriction for any host (e.g. a mirror on a trusted network).
+pub fn validate_download_url(url: &str, allow_http: bool) -> Result<reqwest::Url, BoxError> {
+    let url = reqwest::Url::parse(url)?;
+
+    let is_loopback = match url.host_str() {
+        Some("localhost") => true,
+        Some(host) => host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    };
+
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" if is_loopback || allow_http => Ok(url),
+        "http" => Err(
+            "insecure URL scheme \"http\", use https or set MAXMIND_DB_DOWNLOAD_ALLOW_HTTP=true"
+                .into(),
+        ),
+        scheme => Err(format!("unsupported URL scheme {scheme:?}, use https").into()),
+    }
+}
+
+/// Ensures the server supplied archive name can't escape the download directory
+pub fn sanitize_archive_filename(filename: &str) -> Result<String, BoxError> {
+    let is_plain_name = Path::new(filename)
+        .file_name()
+        .is_some_and(|name| name == filename);
+
+    if !is_plain_name
+        || filename.starts_with('.')
+        || !filename.ends_with(ARCHIVE_EXT)
+        || filename.len() == ARCHIVE_EXT.len()
+    {
+        return Err(format!("Invalid archive filename {filename:?}").into());
+    }
+
+    Ok(filename.to_string())
+}
+
+/// Downloads the archive into `download_dir` and returns its filename.
+///
+/// If `extracted_dir` is given and already contains the extracted archive, nothing is downloaded
+/// and `AlreadyDownloaded` is returned.
+///
+/// The URL must pass `validate_download_url` with `allow_http`.
 pub async fn download_with_basic_auth(
     url: &str,
-    output_path: &str,
+    allow_http: bool,
+    download_dir: &Path,
+    extracted_dir: Option<&Path>,
     username: &str,
     password: Option<&str>,
-) -> Result<String, Box<dyn Error>> {
-    let response = reqwest::Client::new()
+) -> Result<String, BoxError> {
+    let url = validate_download_url(url, allow_http)?;
+
+    let response = reqwest::Client::builder()
+        // An https download must not be redirected to plain http
+        .https_only(url.scheme() == "https")
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .build()?
         .get(url)
         .basic_auth(username, password)
         .send()
@@ -48,23 +115,19 @@ pub async fn download_with_basic_auth(
                 }
             })
         })
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Content-Disposition header missing or invalid",
-            )
-        })?
-        .to_string();
+        .ok_or("Content-Disposition header missing or invalid")?;
 
-    let full_path = PathBuf::from(output_path).join(&filename);
+    let filename = sanitize_archive_filename(filename)?;
 
-    let dir_path = PathBuf::from(output_path).join(filename.trim_end_matches(".tar.gz"));
-
-    if tokio::fs::try_exists(&dir_path).await? {
+    if let Some(extracted_dir) = extracted_dir
+        && tokio::fs::try_exists(extracted_dir.join(filename.trim_end_matches(ARCHIVE_EXT))).await?
+    {
         return Err(AlreadyDownloaded.into());
     }
 
-    println!("Saving database in {}", full_path.to_str().unwrap());
+    let full_path = download_dir.join(&filename);
+
+    println!("Saving database in {}", full_path.display());
 
     // Stream the body of the response
     let mut file = File::create(full_path).await?;
@@ -80,32 +143,56 @@ pub async fn download_with_basic_auth(
     Ok(filename)
 }
 
-pub async fn extract_db(path: &str, filename: &str) -> Result<String, Box<dyn Error>> {
-    let full_path = PathBuf::from(path).join(filename);
+/// Extracts the `.mmdb` files of `dir/filename` into `dir` and removes the archive
+pub async fn extract_db(dir: &Path, filename: &str) -> Result<(), BoxError> {
+    let full_path = dir.join(filename);
 
-    let mut command = Command::new("tar");
-
-    command.arg("xvfz").arg(&full_path).arg("-C").arg(path);
-
-    if env::consts::OS != "macos" {
-        command.arg("--wildcards");
-    }
-
-    let output = command.arg("*.mmdb").output().await?;
-
-    if !output.status.success() {
-        println!("{output:?}");
-        return Err("failed to extract archive".into());
-    }
+    let (archive_path, target_dir) = (full_path.clone(), dir.to_path_buf());
+    tokio::task::spawn_blocking(move || extract_mmdb_files(&archive_path, &target_dir)).await??;
 
     tokio::fs::remove_file(full_path).await?;
 
-    let result = match env::consts::OS {
-        "macos" => output.stderr,
-        _ => output.stdout,
-    };
+    Ok(())
+}
 
-    let extracted_filename = String::from_utf8(result)?.replace('\n', "")[2..].to_string();
+/// Unpacks every regular `*.mmdb` file of a `.tar.gz` archive into `dir`, keeping its relative path.
+///
+/// Fails on entries that could escape `dir` and if the archive contains no `.mmdb` file.
+fn extract_mmdb_files(archive_path: &Path, dir: &Path) -> Result<(), BoxError> {
+    let file = std::fs::File::open(archive_path)?;
+    let mut archive = tar::Archive::new(GzDecoder::new(BufReader::new(file)));
+    archive.set_preserve_permissions(false);
 
-    Ok(extracted_filename)
+    let mut extracted = 0;
+
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+
+        if !entry.header().entry_type().is_file()
+            || path.extension().is_none_or(|ext| ext != MMDB_EXT)
+        {
+            continue;
+        }
+
+        // A leading `./` is harmless and common in hand-made archives (`tar czf x.tar.gz ./dir`)
+        if !path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(format!("Refusing to extract unsafe path {}", path.display()).into());
+        }
+
+        if !entry.unpack_in(dir)? {
+            return Err(format!("Refusing to extract unsafe path {}", path.display()).into());
+        }
+
+        extracted += 1;
+    }
+
+    if extracted == 0 {
+        return Err("Failed to extract archive: no .mmdb file found".into());
+    }
+
+    Ok(())
 }

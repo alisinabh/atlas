@@ -39,6 +39,9 @@ docker run -it --rm \
 Same image can be used for deploying Atlas to Kubernetes or other orchestration platforms. By default, the databases will be saved at
 `/opt/atlas/db` directory. It is recommended to mount this path to a persistant storage medium to avoid downloading a new DB on every restart.
 
+The image is built on [distroless](https://github.com/GoogleContainerTools/distroless) and runs as an unprivileged user. It has no shell
+or package manager, so `docker exec ... sh` is not available. Use the `/health` endpoint for health checks.
+
 For more configuration variables, visit [Configuration](#configuration) section.
 
 ### Compiling from source
@@ -51,8 +54,8 @@ cargo build --release
 ```
 
 You can find the release binaries at `target/release/atlas`. Then you can run atlas by running
-`./target/release/atlas` in your terminal. Make sure that the `DB_PATH` directory already exists
-otherwise atlas crashes on startup.
+`./target/release/atlas` in your terminal. The `DB_PATH` directory is created on startup if it
+does not exist.
 
 ## API Documentation
 
@@ -68,7 +71,8 @@ that atlas looks into.
 - `MAXMIND_ACCOUNT_ID`: Your Maxmind Account ID used to download the database. **Required** (Get GeoLite2 databses for free at https://dev.maxmind.com/geoip/geolite2-free-geolocation-data)
 - `MAXMIND_LICENSE_KEY`: Your Maxmind license key used to download the database. **Required** (Generate a License Key from maxmind portal)
 - `MAXMIND_DB_VARIANT`: (Also called Edition ID) The database edition to used. Default is `GeoLite2-City`.
-- `MAXMIND_DB_DOWNLOAD_URL`: Database download URL (only change if your download URL differs). Default is `https://download.maxmind.com/geoip/databases/{VARIANT}/download?suffix=tar.gz`. `{VARIANT}` literal will be replaced by `MAXMIND_DB_VARIANT` value.
+- `MAXMIND_DB_DOWNLOAD_URL`: Database download URL (only change if your download URL differs). Default is `https://download.maxmind.com/geoip/databases/{VARIANT}/download?suffix=tar.gz`. `{VARIANT}` literal will be replaced by `MAXMIND_DB_VARIANT` value. Must use `https` (plain `http` is only allowed for `localhost`) unless `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` is set.
+- `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP`: If set to `true`, `MAXMIND_DB_DOWNLOAD_URL` may use plain `http` for any host, e.g. a mirror on your local network. Your Maxmind credentials are then sent unencrypted. Default is `false`.
 
 <!-- -->
 
@@ -77,6 +81,7 @@ that atlas looks into.
 - `HOST`: Host to serve Atlas API on. Default is `0.0.0.0`.
 - `PORT`: Port number to serve Atlas API on. Default is `8080`.
 - `SWAGGER_UI_ENABLED`: If set to `true` swagger UI will be served on `http://{HOST}:{PORT}/swagger-ui` endpoint. Default is `false`.
+- `LOOKUP_CACHE_MAX_AGE_SECONDS`: How long clients and proxies may cache lookup responses, sent as `Cache-Control: public, max-age=...`. Set to `0` to send no `Cache-Control` header. Default is an hour (3600s).
 
 ## Contribution
 
