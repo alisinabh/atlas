@@ -14,3 +14,12 @@ updates:
         update-types:
         - "patch"
         - "minor"
+
+  # Dependabot also regenerates the matching entries of
+  # .github/workflows/actions.lock in its pull requests.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
