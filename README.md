@@ -3,6 +3,9 @@
 <img height="160" align="right" src="https://github.com/alisinabh/atlas/raw/main/assets/atlas-logo.png" alt="Atlas">
 
 [![Atlas CI](https://github.com/alisinabh/atlas-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/alisinabh/atlas-rs)
+[![Docker image version](https://img.shields.io/docker/v/alisinabh/atlas?sort=semver&label=docker)](https://hub.docker.com/r/alisinabh/atlas)
+[![Docker image size](https://img.shields.io/docker/image-size/alisinabh/atlas?sort=semver)](https://hub.docker.com/r/alisinabh/atlas)
+[![Docker pulls](https://img.shields.io/docker/pulls/alisinabh/atlas)](https://hub.docker.com/r/alisinabh/atlas)
 
 Atlas is a geoip HTTP service built in Rust, designed to simplify IP GeoLocation by automatically
 managing MaxMind databases. It ensures that users have up-to-date IP data without the hassle of
