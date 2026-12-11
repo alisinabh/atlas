@@ -272,7 +272,7 @@ impl UpdatableDB for MaxmindDB {
             );
 
             if let Err(reason) = tokio::fs::remove_dir_all(&stale_db.base_path).await {
-                println!("Failed to remove stale database {reason:?}");
+                println!("Failed to remove stale database: {reason}");
             }
         }
 

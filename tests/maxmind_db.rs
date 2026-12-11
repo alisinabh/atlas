@@ -150,6 +150,79 @@ async fn test_init_removes_older_versions_when_enabled() {
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
 }
 
+/// Makes a directory's content impossible to remove until dropped (unless running as root)
+#[cfg(unix)]
+struct ReadOnlyDir(std::path::PathBuf);
+
+#[cfg(unix)]
+impl ReadOnlyDir {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self::set_mode(&path, 0o555);
+        Self(path)
+    }
+
+    fn set_mode(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnlyDir {
+    fn drop(&mut self) {
+        // Lets the temp dir clean up after itself
+        Self::set_mode(&self.0, 0o755);
+    }
+}
+
+/// An old version that can't be removed is logged and skipped, the service still starts
+#[cfg(unix)]
+#[tokio::test]
+async fn test_init_continues_when_an_old_version_cannot_be_removed() {
+    let dir = temp_db_dir_with_leftovers();
+    let _read_only = ReadOnlyDir::new(dir.path().join("GeoIP2-City-Test_0"));
+    let server = server_with(ResponseTemplate::new(500), 0).await;
+
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        true,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+    // The remaining old versions are still removed
+    assert!(!dir.path().join("GeoIP2-City-Test_00").exists());
+}
+
+/// Same for the version an update has just replaced
+#[cfg(unix)]
+#[tokio::test]
+async fn test_update_continues_when_the_stale_version_cannot_be_removed() {
+    let dir = temp_db_dir(CITY_VARIANT);
+    let server = server_with(
+        common::archive_response(NEW_DIR, make_archive(NEW_DIR, CITY_VARIANT, &city_mmdb())),
+        1,
+    )
+    .await;
+    let db = MaxmindDB::init(
+        CITY_VARIANT,
+        path_str(&dir),
+        download_config(&server.uri()),
+        false,
+    )
+    .await
+    .unwrap();
+    let _read_only = ReadOnlyDir::new(dir.path().join("GeoIP2-City-Test_1"));
+
+    db.update_db(0).await.unwrap();
+
+    assert_eq!(db.current().base_path, dir.path().join(NEW_DIR));
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+}
+
 /// Even when enabled, nothing is removed while no database could be loaded
 #[tokio::test]
 async fn test_init_keeps_older_versions_when_it_fails() {
