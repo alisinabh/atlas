@@ -12,10 +12,12 @@ workflows:
         - 'docker/login-action@v4.8.0'
         - 'docker/metadata-action@v6.2.0'
         - 'docker/setup-buildx-action@v4.4.1'
+        - 'github/gh-actions-lock@verify/v0.5.1'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/deploy-demo.yml':
         - 'actions/checkout@v7.0.1'
+        - 'github/gh-actions-lock@verify/v0.5.1'
         - 'superfly/flyctl-actions@1.6'
     '.github/workflows/verify-lockfile.yml':
         - 'actions/checkout@v7.0.1'

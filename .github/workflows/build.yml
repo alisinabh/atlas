@@ -9,10 +9,26 @@ env:
   REGISTRY_IMAGE: alisinabh/atlas
 
 jobs:
+  # Nothing is built or published unless every action below runs at the commit recorded in
+  # actions.lock and those commits still verify upstream.
+  verify-lockfile:
+    name: Verify actions lockfile
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: github/gh-actions-lock@verify/v0.5.1
+
   # Build each platform on a runner of that architecture and push the result
   # to Docker Hub by digest only (no tags yet).
   build:
     name: Build ${{ matrix.platform }}
+    needs:
+      - verify-lockfile
     strategy:
       fail-fast: false
       matrix:
