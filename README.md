@@ -22,7 +22,7 @@ Learn more about Atlas in [**my blog post here**](https://hackernoon.com/ip-geo-
 This is not MongoDB Atlas or Ariga's Atlas schema tool.
 
 This README describes the `main` branch. For a released version, read the README at its tag,
-for example https://github.com/alisinabh/atlas/blob/v0.0.6/README.md.
+for example https://github.com/alisinabh/atlas/blob/v0.1.0/README.md.
 
 ## Features
 
@@ -41,10 +41,10 @@ docker run --rm \
   -e MAXMIND_ACCOUNT_ID={account id here} \
   -e MAXMIND_LICENSE_KEY={license key here} \
   -p 8080:8080 \
-  alisinabh/atlas:v0.0.6
+  alisinabh/atlas:v0.1.0
 ```
 
-Replace `v0.0.6` with the newest release, see [Choosing an image version](#choosing-an-image-version).
+Replace `v0.1.0` with the newest release, see [Choosing an image version](#choosing-an-image-version).
 Then look up an address:
 
 ```
@@ -152,7 +152,7 @@ Ready to use examples:
 
 ### Choosing an image version
 
-Pin a release tag, such as `alisinabh/atlas:v0.0.6`, and upgrade deliberately. Do not deploy `latest`.
+Pin a release tag, such as `alisinabh/atlas:v0.1.0`, and upgrade deliberately. Do not deploy `latest`.
 
 To find the newest stable release, ask GitHub. Both of these skip pre-releases:
 
@@ -175,7 +175,7 @@ The image runs `atlas`, which is the same as `atlas server`.
 | `atlas spec` | Writes the OpenAPI specification to `openapi-spec.json` in the current directory. |
 
 To run another command in the container, name the binary:
-`docker run ... alisinabh/atlas:v0.0.6 atlas init`, or `args: ["atlas", "init"]` on Kubernetes.
+`docker run ... alisinabh/atlas:v0.1.0 atlas init`, or `args: ["atlas", "init"]` on Kubernetes.
 
 `atlas spec` needs a writable working directory, which the image does not have. Run it from a source
 build, or fetch `/api-docs/openapi.json` from a running instance instead.

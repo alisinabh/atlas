@@ -10,7 +10,7 @@ services:
     # Pin a release instead of `latest`. Replace this tag with the newest stable release:
     #   gh release view --repo alisinabh/atlas --json tagName --jq .tagName
     #   https://github.com/alisinabh/atlas/releases/latest
-    image: alisinabh/atlas:v0.0.6
+    image: alisinabh/atlas:v0.1.0
     restart: unless-stopped
     environment:
       MAXMIND_ACCOUNT_ID: ${MAXMIND_ACCOUNT_ID:?set MAXMIND_ACCOUNT_ID}
