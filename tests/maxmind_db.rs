@@ -81,6 +81,65 @@ async fn test_init_loads_existing_db_without_download() {
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
 }
 
+/// Superseded versions pile up until the disk is full unless they are removed
+#[tokio::test]
+async fn test_init_removes_older_versions() {
+    let dir = temp_db_dir(CITY_VARIANT);
+    for name in [
+        "GeoIP2-City-Test_0",
+        "GeoIP2-City-Test_00",
+        // Not ours to remove: other variants and anything that is not a version directory
+        "GeoIP2-City-Test-Extra_0",
+        "GeoIP2-Country-Test_0",
+        "unrelated",
+    ] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        std::fs::write(dir.path().join(name).join("data"), b"old").unwrap();
+    }
+    std::fs::write(dir.path().join("GeoIP2-City-Test_0.txt"), b"a file").unwrap();
+    let server = server_with(ResponseTemplate::new(500), 0).await;
+
+    let db = MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        dir_names(dir.path()),
+        vec![
+            "GeoIP2-City-Test-Extra_0",
+            "GeoIP2-City-Test_0.txt",
+            "GeoIP2-City-Test_1",
+            "GeoIP2-Country-Test_0",
+            "unrelated",
+        ]
+    );
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+}
+
+/// Nothing is removed while no database could be loaded
+#[tokio::test]
+async fn test_init_keeps_older_versions_when_it_fails() {
+    let dir = TempDir::new().unwrap();
+    for name in ["GeoIP2-City-Test_0", "GeoIP2-City-Test_1"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        std::fs::write(
+            dir.path().join(name).join(format!("{CITY_VARIANT}.mmdb")),
+            b"garbage",
+        )
+        .unwrap();
+    }
+    let server = server_with(ResponseTemplate::new(500), 1).await;
+
+    let result =
+        MaxmindDB::init(CITY_VARIANT, path_str(&dir), download_config(&server.uri())).await;
+
+    assert!(result.is_err());
+    assert_eq!(
+        dir_names(dir.path()),
+        vec!["GeoIP2-City-Test_0", "GeoIP2-City-Test_1"]
+    );
+}
+
 #[tokio::test]
 async fn test_init_downloads_into_missing_dir() {
     let root = TempDir::new().unwrap();
@@ -234,11 +293,17 @@ async fn test_update_swaps_db_and_removes_stale() {
         .await
         .unwrap();
     let old = db.current();
+    // A leftover from an earlier run that was never cleaned up
+    std::fs::create_dir(dir.path().join("GeoIP2-City-Test_0")).unwrap();
+    std::fs::create_dir(dir.path().join("GeoIP2-Country-Test_0")).unwrap();
 
     db.update_db(0).await.unwrap();
 
     assert_eq!(db.current().base_path, dir.path().join(NEW_DIR));
-    assert_eq!(dir_names(dir.path()), vec![NEW_DIR]);
+    assert_eq!(
+        dir_names(dir.path()),
+        vec![NEW_DIR, "GeoIP2-Country-Test_0"]
+    );
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
     // In-flight readers holding the old database keep working
     assert!(old.build_epoch() > 0);

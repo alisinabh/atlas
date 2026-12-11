@@ -70,6 +70,8 @@ impl MaxmindDB {
             }
         };
 
+        Self::remove_other_versions(variant, &base_path, &inner_db.base_path).await;
+
         Ok(Self {
             db: ArcSwap::from_pointee(inner_db),
             variant: variant.to_string(),
@@ -174,6 +176,14 @@ impl MaxmindDB {
         variant: &str,
         db_path: &Path,
     ) -> Result<Option<PathBuf>, BoxError> {
+        Ok(Self::list_versions(variant, db_path)
+            .await?
+            .into_iter()
+            .max())
+    }
+
+    /// Lists the `{variant}_*` database directories in `db_path`
+    async fn list_versions(variant: &str, db_path: &Path) -> Result<Vec<PathBuf>, BoxError> {
         let prefix = format!("{variant}_");
         let mut entries = tokio::fs::read_dir(db_path).await?;
         let mut db_versions: Vec<PathBuf> = Vec::new();
@@ -189,7 +199,33 @@ impl MaxmindDB {
             }
         }
 
-        Ok(db_versions.into_iter().max())
+        Ok(db_versions)
+    }
+
+    /// Removes every database directory of `variant` except `active_db`.
+    ///
+    /// Called once `active_db` is loaded: the other versions are superseded and would otherwise
+    /// pile up until the disk is full. Failures are logged, they must not take the service down.
+    async fn remove_other_versions(variant: &str, base_path: &Path, active_db: &Path) {
+        let versions = match Self::list_versions(variant, base_path).await {
+            Ok(versions) => versions,
+            Err(reason) => {
+                println!("Failed to look for old databases: {reason}");
+                return;
+            }
+        };
+
+        for version in versions {
+            if version.file_name() == active_db.file_name() {
+                continue;
+            }
+
+            println!("Removing old database at {}", version.display());
+
+            if let Err(reason) = tokio::fs::remove_dir_all(&version).await {
+                println!("Failed to remove old database: {reason}");
+            }
+        }
     }
 }
 
@@ -217,16 +253,11 @@ impl UpdatableDB for MaxmindDB {
             latest_db.base_path.display()
         );
 
+        let latest_db_path = latest_db.base_path.clone();
         self.db.store(Arc::new(latest_db));
 
-        println!(
-            "Removing stale database at {}",
-            stale_db.base_path.display()
-        );
-
-        if let Err(reason) = tokio::fs::remove_dir_all(&stale_db.base_path).await {
-            println!("Failed to remove stale database {reason:?}");
-        };
+        // Lookups in flight keep the stale database in memory, its files are no longer needed
+        Self::remove_other_versions(&self.variant, &self.base_path, &latest_db_path).await;
 
         Ok(())
     }

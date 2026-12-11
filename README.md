@@ -76,7 +76,7 @@ that atlas looks into.
 
 <!-- -->
 
-- `DB_PATH`: Default path to save databases in. Default is `/opt/atlas/db`.
+- `DB_PATH`: Default path to save databases in. Default is `/opt/atlas/db`. Atlas manages the `{MAXMIND_DB_VARIANT}_*` directories in it: once a database is loaded, older versions of the same variant are removed.
 - `DB_UPDATE_INTERVAL_SECONDS`: How often to check for updates in seconds. Default is a day (86400s).
 - `HOST`: Host to serve Atlas API on. Default is `0.0.0.0`.
 - `PORT`: Port number to serve Atlas API on. Default is `8080`.

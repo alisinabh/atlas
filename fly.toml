@@ -16,6 +16,14 @@ primary_region = 'yyz'
   min_machines_running = 0
   processes = ['app']
 
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    # The first start on an empty volume downloads the database before serving
+    grace_period = "30s"
+
 [[vm]]
   size = 'shared-cpu-1x'
 
