@@ -3,12 +3,14 @@ use crate::{
     config::DownloadConfig,
     db_refresher::UpdatableDB,
     download_utils::{ARCHIVE_EXT, AlreadyDownloaded, download_with_basic_auth, extract_db},
+    network_utils::SpecialIPCheck,
 };
 use arc_swap::ArcSwap;
 use maxminddb::{MaxMindDbError, Reader};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
+    io,
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -42,26 +44,29 @@ impl MaxmindDB {
         let base_path = PathBuf::from(base_path);
         tokio::fs::create_dir_all(&base_path).await?;
 
-        let existing_db = match Self::get_latest_variant(variant, &base_path).await? {
+        let inner_db = match Self::get_latest_variant(variant, &base_path).await? {
             Some(db_path) => match MaxmindDBInner::load_async(db_path.clone(), variant).await {
-                Ok(db) => Some(db),
-                Err(reason) => {
+                Ok(db) => db,
+                Err(load_error) => {
                     println!(
-                        "Failed to load database at {}: {reason}. Removing it",
+                        "Failed to load database at {}: {load_error}. Fetching a replacement...",
                         db_path.display()
                     );
-                    tokio::fs::remove_dir_all(&db_path).await?;
-                    None
+                    // The broken database is only removed once its replacement is in place
+                    Self::fetch_latest_db(variant, &base_path, &download, Some(&db_path))
+                        .await
+                        .map_err(|fetch_error| {
+                            format!(
+                                "Failed to load database at {}: {load_error}. \
+                                 Fetching a replacement failed too: {fetch_error}",
+                                db_path.display()
+                            )
+                        })?
                 }
             },
-            None => None,
-        };
-
-        let inner_db = match existing_db {
-            Some(db) => db,
             None => {
                 println!("No database found! Fetching latest from upstream...");
-                Self::fetch_latest_db(variant, &base_path, &download).await?
+                Self::fetch_latest_db(variant, &base_path, &download, None).await?
             }
         };
 
@@ -78,10 +83,16 @@ impl MaxmindDB {
         self.db.load_full()
     }
 
+    /// Downloads, verifies and installs the latest database.
+    ///
+    /// `broken_db` is an unusable database directory to replace. It is left untouched unless the
+    /// download succeeds. Without it, `AlreadyDownloaded` is returned if the latest database is
+    /// already installed.
     async fn fetch_latest_db(
         variant: &str,
         base_path: &Path,
         download: &DownloadConfig,
+        broken_db: Option<&Path>,
     ) -> Result<MaxmindDBInner, BoxError> {
         let staging_path = base_path.join(STAGING_DIR);
 
@@ -90,7 +101,8 @@ impl MaxmindDB {
         }
         tokio::fs::create_dir(&staging_path).await?;
 
-        let result = Self::fetch_into_staging(variant, base_path, &staging_path, download).await;
+        let result =
+            Self::fetch_into_staging(variant, base_path, &staging_path, download, broken_db).await;
 
         if let Err(reason) = tokio::fs::remove_dir_all(&staging_path).await {
             println!("Failed to clean up {}: {reason}", staging_path.display());
@@ -104,6 +116,7 @@ impl MaxmindDB {
         base_path: &Path,
         staging_path: &Path,
         download: &DownloadConfig,
+        broken_db: Option<&Path>,
     ) -> Result<MaxmindDBInner, BoxError> {
         let account_id = download
             .account_id
@@ -116,8 +129,10 @@ impl MaxmindDB {
 
         let archive_filename = download_with_basic_auth(
             &download.url_for(variant),
+            download.allow_http,
             staging_path,
-            base_path,
+            // The latest database may carry the same name as the broken one, download it anyway
+            broken_db.is_none().then_some(base_path),
             account_id,
             Some(license_key),
         )
@@ -132,7 +147,24 @@ impl MaxmindDB {
         let mut db = MaxmindDBInner::load_async(staged_db_path.clone(), variant).await?;
 
         let db_full_path = base_path.join(db_dir_name);
+
+        // Only reachable while replacing a broken database, see `AlreadyDownloaded`
+        if broken_db.is_some() && tokio::fs::try_exists(&db_full_path).await? {
+            tokio::fs::remove_dir_all(&db_full_path).await?;
+        }
+
         tokio::fs::rename(&staged_db_path, &db_full_path).await?;
+
+        if let Some(broken_db) = broken_db
+            && broken_db != db_full_path
+        {
+            println!("Removing broken database at {}", broken_db.display());
+
+            if let Err(reason) = tokio::fs::remove_dir_all(broken_db).await {
+                println!("Failed to remove broken database: {reason}");
+            }
+        }
+
         db.base_path = db_full_path;
 
         Ok(db)
@@ -171,7 +203,8 @@ impl UpdatableDB for MaxmindDB {
         }
 
         let latest_db =
-            match Self::fetch_latest_db(&self.variant, &self.base_path, &self.download).await {
+            match Self::fetch_latest_db(&self.variant, &self.base_path, &self.download, None).await
+            {
                 Ok(db) => db,
                 Err(error) => match error.downcast_ref::<AlreadyDownloaded>() {
                     Some(AlreadyDownloaded) => return Ok(()),
@@ -224,8 +257,9 @@ impl MaxmindDBInner {
         Ok(tokio::task::spawn_blocking(move || Self::load(&base_path, &variant)).await??)
     }
 
-    /// Records without any data for the requested type (e.g. an `isp` lookup on a City database)
-    /// are returned as `None`
+    /// Special addresses (private, loopback, ...) are never looked up and are returned as `None`,
+    /// just like records without any data for the requested type (e.g. an `isp` lookup on a City
+    /// database)
     pub fn lookup<'de, T>(&'de self, ip_addresses: &[IpAddr]) -> HashMap<IpAddr, Option<T>>
     where
         T: Deserialize<'de> + Serialize,
@@ -233,6 +267,10 @@ impl MaxmindDBInner {
         ip_addresses
             .iter()
             .map(|&ip| {
+                if ip.is_special_ip() {
+                    return (ip, None);
+                }
+
                 let result = self
                     .reader
                     .lookup(ip)
@@ -251,9 +289,32 @@ impl MaxmindDBInner {
     }
 }
 
+/// Whether the record serializes to `{}`, which is what a record of another type decodes to.
+///
+/// Serialization is aborted as soon as a first field shows up, so this costs next to nothing.
 fn is_empty_record<T: Serialize>(record: &T) -> bool {
-    serde_json::to_value(record)
-        .is_ok_and(|value| value.as_object().is_some_and(serde_json::Map::is_empty))
+    const EMPTY: &[u8] = b"{}";
+
+    struct EmptyObjectOnly(usize);
+
+    impl io::Write for EmptyObjectOnly {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if !EMPTY[self.0..].starts_with(buf) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = EmptyObjectOnly(0);
+
+    serde_json::to_writer(&mut writer, record).is_ok() && writer.0 == EMPTY.len()
 }
 
 fn current_time_unix() -> u64 {

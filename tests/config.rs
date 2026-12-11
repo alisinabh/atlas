@@ -19,7 +19,9 @@ fn test_defaults() {
     assert_eq!(config.host, "0.0.0.0");
     assert_eq!(config.port, 8080);
     assert!(!config.swagger_ui_enabled);
+    assert_eq!(config.lookup_cache_max_age, 3600);
     assert_eq!(config.download.url_template, DEFAULT_DB_URL);
+    assert!(!config.download.allow_http);
     assert_eq!(config.download.account_id, None);
     assert_eq!(config.download.license_key, None);
 }
@@ -33,6 +35,7 @@ fn test_overrides() {
         ("HOST", "127.0.0.1"),
         ("PORT", "9000"),
         ("SWAGGER_UI_ENABLED", "true"),
+        ("LOOKUP_CACHE_MAX_AGE_SECONDS", "0"),
         (
             "MAXMIND_DB_DOWNLOAD_URL",
             "https://mirror.example/{VARIANT}.tar.gz",
@@ -48,6 +51,7 @@ fn test_overrides() {
     assert_eq!(config.host, "127.0.0.1");
     assert_eq!(config.port, 9000);
     assert!(config.swagger_ui_enabled);
+    assert_eq!(config.lookup_cache_max_age, 0);
     assert_eq!(
         config.download.url_for(&config.db_variant),
         "https://mirror.example/GeoLite2-ASN.tar.gz"
@@ -63,6 +67,8 @@ fn test_invalid_values() {
         ("PORT", "70000"),
         ("DB_UPDATE_INTERVAL_SECONDS", "-1"),
         ("SWAGGER_UI_ENABLED", "yes"),
+        ("LOOKUP_CACHE_MAX_AGE_SECONDS", "-1"),
+        ("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "yes"),
     ] {
         let err = config_from(&[(key, value)]).err().unwrap();
         assert!(err.contains(key), "{err}");
@@ -81,6 +87,29 @@ fn test_rejects_insecure_download_url() {
             .unwrap();
         assert!(err.contains("MAXMIND_DB_DOWNLOAD_URL"), "{err}");
     }
+}
+
+#[test]
+fn test_allow_http_lifts_the_https_requirement() {
+    let url = (
+        "MAXMIND_DB_DOWNLOAD_URL",
+        "http://mirror.internal/{VARIANT}",
+    );
+
+    assert!(config_from(&[url]).is_err());
+    assert!(config_from(&[url, ("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "false")]).is_err());
+
+    let config = config_from(&[url, ("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "true")]).unwrap();
+    assert!(config.download.allow_http);
+
+    // Other schemes stay rejected
+    assert!(
+        config_from(&[
+            ("MAXMIND_DB_DOWNLOAD_URL", "ftp://mirror.internal/{VARIANT}"),
+            ("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "true"),
+        ])
+        .is_err()
+    );
 }
 
 #[test]

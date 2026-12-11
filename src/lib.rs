@@ -12,6 +12,7 @@ use std::error::Error;
 use actix_web::{App, HttpServer, web};
 use config::DownloadConfig;
 use maxmind_db::MaxmindDB;
+use services::lookup::LookupSettings;
 use utoipa_swagger_ui::SwaggerUi;
 
 pub type BoxError = Box<dyn Error + Send + Sync>;
@@ -30,7 +31,7 @@ pub async fn start_db_refresher(maxmind_db_arc: web::Data<MaxmindDB>, update_int
     db_refresher::start_db_update_daemon(maxmind_db_arc, update_interval).await;
 }
 
-/// Registers all routes. MaxmindDB app data must be added separately.
+/// Registers all routes. `MaxmindDB` and `LookupSettings` app data must be added separately.
 pub fn configure_app(swagger_ui_enabled: bool) -> impl FnOnce(&mut web::ServiceConfig) {
     move |cfg| {
         cfg.service(services::lookup::handle)
@@ -51,11 +52,13 @@ pub async fn start_server(
     host: &str,
     port: u16,
     swagger_ui_enabled: bool,
+    lookup_settings: LookupSettings,
 ) {
     // Start HTTP Server
     HttpServer::new(move || {
         App::new()
             .app_data(maxmind_db_arc.clone())
+            .app_data(web::Data::new(lookup_settings))
             .configure(configure_app(swagger_ui_enabled))
     })
     .bind((host, port))

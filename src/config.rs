@@ -12,6 +12,8 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub swagger_ui_enabled: bool,
+    /// `max-age` of the `Cache-Control` header on lookup responses, `0` disables the header
+    pub lookup_cache_max_age: u32,
     pub download: DownloadConfig,
 }
 
@@ -19,6 +21,8 @@ pub struct Config {
 pub struct DownloadConfig {
     /// Download URL, `{VARIANT}` is replaced by the database variant
     pub url_template: String,
+    /// Allows plain `http` download URLs for hosts other than loopback
+    pub allow_http: bool,
     pub account_id: Option<String>,
     pub license_key: Option<String>,
 }
@@ -33,11 +37,12 @@ impl Config {
 
         let download = DownloadConfig {
             url_template: var("MAXMIND_DB_DOWNLOAD_URL", DEFAULT_DB_URL),
+            allow_http: parse(&get, "MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "false")?,
             account_id: get("MAXMIND_ACCOUNT_ID"),
             license_key: get("MAXMIND_LICENSE_KEY"),
         };
 
-        validate_download_url(&download.url_template)
+        validate_download_url(&download.url_template, download.allow_http)
             .map_err(|reason| format!("Invalid MAXMIND_DB_DOWNLOAD_URL value: {reason}"))?;
 
         Ok(Self {
@@ -47,6 +52,7 @@ impl Config {
             host: var("HOST", "0.0.0.0"),
             port: parse(&get, "PORT", "8080")?,
             swagger_ui_enabled: parse(&get, "SWAGGER_UI_ENABLED", "false")?,
+            lookup_cache_max_age: parse(&get, "LOOKUP_CACHE_MAX_AGE_SECONDS", "3600")?,
             download,
         })
     }
@@ -74,6 +80,7 @@ impl Default for DownloadConfig {
     fn default() -> Self {
         Self {
             url_template: DEFAULT_DB_URL.to_string(),
+            allow_http: false,
             account_id: None,
             license_key: None,
         }
@@ -84,6 +91,7 @@ impl fmt::Debug for DownloadConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DownloadConfig")
             .field("url_template", &self.url_template)
+            .field("allow_http", &self.allow_http)
             .field("account_id", &self.account_id)
             .field(
                 "license_key",

@@ -14,8 +14,9 @@ const DIR_NAME: &str = "GeoIP2-City-Test_2";
 async fn download(server: &MockServer, dir: &TempDir) -> Result<String, atlas_rs::BoxError> {
     download_with_basic_auth(
         &format!("{}/db", server.uri()),
+        false,
         dir.path(),
-        dir.path(),
+        Some(dir.path()),
         ACCOUNT_ID,
         Some(LICENSE_KEY),
     )
@@ -56,15 +57,25 @@ fn test_sanitize_archive_filename() {
 
 #[test]
 fn test_validate_download_url() {
-    assert!(validate_download_url("https://download.maxmind.com/x").is_ok());
-    assert!(validate_download_url("http://localhost:1234/x").is_ok());
-    assert!(validate_download_url("http://127.0.0.1:1234/x").is_ok());
-    assert!(validate_download_url("http://[::1]:1234/x").is_ok());
+    assert!(validate_download_url("https://download.maxmind.com/x", false).is_ok());
+    assert!(validate_download_url("http://localhost:1234/x", false).is_ok());
+    assert!(validate_download_url("http://127.0.0.1:1234/x", false).is_ok());
+    assert!(validate_download_url("http://[::1]:1234/x", false).is_ok());
 
-    assert!(validate_download_url("http://download.maxmind.com/x").is_err());
-    assert!(validate_download_url("http://localhost.evil.com/x").is_err());
-    assert!(validate_download_url("ftp://download.maxmind.com/x").is_err());
-    assert!(validate_download_url("nonsense").is_err());
+    assert!(validate_download_url("http://download.maxmind.com/x", false).is_err());
+    assert!(validate_download_url("http://localhost.evil.com/x", false).is_err());
+    assert!(validate_download_url("ftp://download.maxmind.com/x", false).is_err());
+    assert!(validate_download_url("nonsense", false).is_err());
+}
+
+#[test]
+fn test_validate_download_url_allow_http() {
+    assert!(validate_download_url("http://mirror.internal:8080/x", true).is_ok());
+    assert!(validate_download_url("https://download.maxmind.com/x", true).is_ok());
+
+    // Only plain http is unlocked, not other schemes
+    assert!(validate_download_url("ftp://mirror.internal/x", true).is_err());
+    assert!(validate_download_url("nonsense", true).is_err());
 }
 
 #[tokio::test]
@@ -142,8 +153,15 @@ async fn test_download_rejects_path_traversal() {
     let dir = root.path().join("db");
     std::fs::create_dir(&dir).unwrap();
 
-    let result =
-        download_with_basic_auth(&format!("{}/db", server.uri()), &dir, &dir, "a", Some("b")).await;
+    let result = download_with_basic_auth(
+        &format!("{}/db", server.uri()),
+        false,
+        &dir,
+        Some(&dir),
+        "a",
+        Some("b"),
+    )
+    .await;
 
     assert!(result.is_err());
     assert_eq!(common::dir_names(root.path()), vec!["db"]);
@@ -155,14 +173,19 @@ async fn test_download_rejects_insecure_url() {
     let dir = TempDir::new().unwrap();
     let result = download_with_basic_auth(
         "http://download.example.com/db",
+        false,
         dir.path(),
-        dir.path(),
+        Some(dir.path()),
         "a",
         Some("b"),
     )
     .await;
 
-    assert!(result.is_err());
+    let err = result.unwrap_err();
+    assert!(
+        err.to_string().contains("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP"),
+        "{err}"
+    );
 }
 
 #[tokio::test]
@@ -175,6 +198,26 @@ async fn test_download_already_downloaded() {
 
     assert!(err.downcast_ref::<AlreadyDownloaded>().is_some(), "{err}");
     assert_eq!(common::dir_names(dir.path()), vec![DIR_NAME]);
+}
+
+#[tokio::test]
+async fn test_download_without_extracted_dir_ignores_existing() {
+    let server = server_with(common::archive_response(DIR_NAME, b"archive".to_vec())).await;
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join(DIR_NAME)).unwrap();
+
+    let filename = download_with_basic_auth(
+        &format!("{}/db", server.uri()),
+        false,
+        dir.path(),
+        None,
+        ACCOUNT_ID,
+        Some(LICENSE_KEY),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(filename, format!("{DIR_NAME}.tar.gz"));
 }
 
 #[tokio::test]
@@ -194,6 +237,29 @@ async fn test_extract_db() {
     assert_eq!(
         common::dir_names(&dir.path().join(DIR_NAME)),
         vec![format!("{CITY_VARIANT}.mmdb")]
+    );
+}
+
+#[tokio::test]
+async fn test_extract_db_with_dot_slash_prefix() {
+    let dir = TempDir::new().unwrap();
+    let archive = format!("{DIR_NAME}.tar.gz");
+    std::fs::write(
+        dir.path().join(&archive),
+        common::raw_archive(&[(&format!("./{DIR_NAME}/{CITY_VARIANT}.mmdb"), b"mmdb-bytes")]),
+    )
+    .unwrap();
+
+    extract_db(dir.path(), &archive).await.unwrap();
+
+    assert_eq!(
+        std::fs::read(
+            dir.path()
+                .join(DIR_NAME)
+                .join(format!("{CITY_VARIANT}.mmdb"))
+        )
+        .unwrap(),
+        b"mmdb-bytes"
     );
 }
 

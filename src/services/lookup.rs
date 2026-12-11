@@ -1,15 +1,21 @@
 use super::bad_request;
 use crate::maxmind_db::MaxmindDB;
 use crate::models::{LookupResponseModel, LookupResult};
-use crate::network_utils::SpecialIPCheck;
 
 use actix_web::http::header::{CacheControl, CacheDirective};
 use actix_web::{HttpResponse, Responder, get, web};
 use std::net::IpAddr;
 
 const MAX_IP_ADDRESSES: usize = 50;
-/// Results only change when the database is updated, so clients may cache them for a while
-const CACHE_MAX_AGE_SECS: u32 = 60 * 60;
+
+/// Settings of the lookup endpoint, must be registered as app data
+#[derive(Debug, Clone, Copy)]
+pub struct LookupSettings {
+    /// `max-age` of the `Cache-Control` response header in seconds, `0` disables the header.
+    ///
+    /// Results only change when the database is updated, so clients may cache them for a while.
+    pub cache_max_age: u32,
+}
 
 /// Lookup information on many IP addresses at once
 ///
@@ -47,8 +53,17 @@ const CACHE_MAX_AGE_SECS: u32 = 60 * 60;
 /// ## Response
 ///
 /// `results` maps every requested IP Address to its lookup result. Duplicate addresses appear
-/// once. The result is `null` if the address is not in the database or the database has no data
-/// for the lookup type. Responses may be cached for one hour (`Cache-Control`).
+/// once. The result is `null` if:
+///
+/// * the address is not in the database
+///
+/// * the database has no data for the lookup type
+///
+/// * the address is private, loopback, link-local, multicast, reserved or otherwise not publicly
+///   routable (IPv4-mapped IPv6 addresses are checked as IPv4)
+///
+/// Responses carry a `Cache-Control` header (one hour by default) unless caching is disabled with
+/// `LOOKUP_CACHE_MAX_AGE_SECONDS=0`.
 ///
 /// ## Errors
 ///
@@ -56,9 +71,6 @@ const CACHE_MAX_AGE_SECS: u32 = 60 * 60;
 ///
 /// * `INVALID_IP`: an entry is not a valid IP Address, including empty entries such as a
 ///   trailing comma
-///
-/// * `SPECIAL_IP`: an address is private, loopback, link-local, multicast, reserved or otherwise
-///   not publicly routable (IPv4-mapped IPv6 addresses are checked as IPv4)
 ///
 /// * `TOO_MANY_IPS`: more than 50 addresses were requested
 ///
@@ -78,7 +90,11 @@ const CACHE_MAX_AGE_SECS: u32 = 60 * 60;
     )
 )]
 #[get("/geoip/lookup/{lookup_type}/{ip_addresses}")]
-async fn handle(data: web::Data<MaxmindDB>, path: web::Path<(String, String)>) -> impl Responder {
+async fn handle(
+    data: web::Data<MaxmindDB>,
+    settings: web::Data<LookupSettings>,
+    path: web::Path<(String, String)>,
+) -> impl Responder {
     let (lookup_type, ip_addresses) = path.into_inner();
 
     // Bail out before parsing anything if there are too many entries
@@ -120,32 +136,27 @@ async fn handle(data: web::Data<MaxmindDB>, path: web::Path<(String, String)>) -
         }
     };
 
-    HttpResponse::Ok()
-        .insert_header(CacheControl(vec![
+    let mut response = HttpResponse::Ok();
+
+    if settings.cache_max_age > 0 {
+        response.insert_header(CacheControl(vec![
             CacheDirective::Public,
-            CacheDirective::MaxAge(CACHE_MAX_AGE_SECS),
-        ]))
-        .json(LookupResponseModel {
-            results,
-            database_build_epoch: db.build_epoch(),
-        })
+            CacheDirective::MaxAge(settings.cache_max_age),
+        ]));
+    }
+
+    response.json(LookupResponseModel {
+        results,
+        database_build_epoch: db.build_epoch(),
+    })
 }
 
 /// Returns the error message and code on failure
 fn parse_ip_address(ip_address: &str) -> Result<IpAddr, (String, String)> {
-    let ip: IpAddr = ip_address.parse().map_err(|_| {
+    ip_address.parse().map_err(|_| {
         (
             format!("Invalid IP Address {ip_address:?}"),
             "INVALID_IP".to_string(),
         )
-    })?;
-
-    if ip.is_special_ip() {
-        return Err((
-            format!("IP Address is part of a special list and not allowed: {ip}"),
-            "SPECIAL_IP".to_string(),
-        ));
-    }
-
-    Ok(ip)
+    })
 }

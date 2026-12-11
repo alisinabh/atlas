@@ -65,6 +65,7 @@ pub fn city_mmdb() -> Vec<u8> {
 pub fn download_config(server_uri: &str) -> DownloadConfig {
     DownloadConfig {
         url_template: format!("{server_uri}/geoip/databases/{{VARIANT}}/download"),
+        allow_http: false,
         account_id: Some(ACCOUNT_ID.to_string()),
         license_key: Some(LICENSE_KEY.to_string()),
     }

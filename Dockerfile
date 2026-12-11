@@ -25,4 +25,6 @@ USER 65534:65534
 
 ENV DB_PATH=/opt/atlas/db
 
-ENTRYPOINT ["/usr/local/bin/atlas"]
+# CMD rather than ENTRYPOINT, so `docker run <image> atlas init` and Kubernetes `args: ["atlas", ...]`
+# keep working as they did with the Debian based image.
+CMD ["atlas"]

@@ -2,6 +2,7 @@ use std::io::{Error, ErrorKind, Result};
 
 use atlas_rs::api_docs;
 use atlas_rs::config::Config;
+use atlas_rs::services::lookup::LookupSettings;
 use tokio::io::AsyncWriteExt;
 
 const SPEC_FILENAME: &str = "openapi-spec.json";
@@ -26,7 +27,13 @@ async fn main() -> Result<()> {
                 // Start Database Updater Daemon
                 _ = atlas_rs::start_db_refresher(maxmind_db_arc.clone(), config.update_interval) => {}
                 // Start Server
-                _ = atlas_rs::start_server(maxmind_db_arc, &config.host, config.port, config.swagger_ui_enabled) => {}
+                _ = atlas_rs::start_server(
+                    maxmind_db_arc,
+                    &config.host,
+                    config.port,
+                    config.swagger_ui_enabled,
+                    LookupSettings { cache_max_age: config.lookup_cache_max_age },
+                ) => {}
             }
 
             Ok(())

@@ -26,8 +26,10 @@ impl fmt::Display for AlreadyDownloaded {
 
 impl std::error::Error for AlreadyDownloaded {}
 
-/// Only allows https, or http to loopback hosts, so credentials are never sent in clear text
-pub fn validate_download_url(url: &str) -> Result<reqwest::Url, BoxError> {
+/// Only allows https, or http to loopback hosts, so credentials are never sent in clear text.
+///
+/// `allow_http` lifts that restriction for any host (e.g. a mirror on a trusted network).
+pub fn validate_download_url(url: &str, allow_http: bool) -> Result<reqwest::Url, BoxError> {
     let url = reqwest::Url::parse(url)?;
 
     let is_loopback = match url.host_str() {
@@ -42,8 +44,12 @@ pub fn validate_download_url(url: &str) -> Result<reqwest::Url, BoxError> {
 
     match url.scheme() {
         "https" => Ok(url),
-        "http" if is_loopback => Ok(url),
-        scheme => Err(format!("insecure or unsupported URL scheme {scheme:?}, use https").into()),
+        "http" if is_loopback || allow_http => Ok(url),
+        "http" => Err(
+            "insecure URL scheme \"http\", use https or set MAXMIND_DB_DOWNLOAD_ALLOW_HTTP=true"
+                .into(),
+        ),
+        scheme => Err(format!("unsupported URL scheme {scheme:?}, use https").into()),
     }
 }
 
@@ -66,17 +72,23 @@ pub fn sanitize_archive_filename(filename: &str) -> Result<String, BoxError> {
 
 /// Downloads the archive into `download_dir` and returns its filename.
 ///
-/// Fails with `AlreadyDownloaded` if `extracted_dir` already contains the extracted archive.
+/// If `extracted_dir` is given and already contains the extracted archive, nothing is downloaded
+/// and `AlreadyDownloaded` is returned.
+///
+/// The URL must pass `validate_download_url` with `allow_http`.
 pub async fn download_with_basic_auth(
     url: &str,
+    allow_http: bool,
     download_dir: &Path,
-    extracted_dir: &Path,
+    extracted_dir: Option<&Path>,
     username: &str,
     password: Option<&str>,
 ) -> Result<String, BoxError> {
-    let url = validate_download_url(url)?;
+    let url = validate_download_url(url, allow_http)?;
 
     let response = reqwest::Client::builder()
+        // An https download must not be redirected to plain http
+        .https_only(url.scheme() == "https")
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
         .build()?
@@ -107,7 +119,9 @@ pub async fn download_with_basic_auth(
 
     let filename = sanitize_archive_filename(filename)?;
 
-    if tokio::fs::try_exists(extracted_dir.join(filename.trim_end_matches(ARCHIVE_EXT))).await? {
+    if let Some(extracted_dir) = extracted_dir
+        && tokio::fs::try_exists(extracted_dir.join(filename.trim_end_matches(ARCHIVE_EXT))).await?
+    {
         return Err(AlreadyDownloaded.into());
     }
 
@@ -161,9 +175,10 @@ fn extract_mmdb_files(archive_path: &Path, dir: &Path) -> Result<(), BoxError> {
             continue;
         }
 
+        // A leading `./` is harmless and common in hand-made archives (`tar czf x.tar.gz ./dir`)
         if !path
             .components()
-            .all(|component| matches!(component, Component::Normal(_)))
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
         {
             return Err(format!("Refusing to extract unsafe path {}", path.display()).into());
         }

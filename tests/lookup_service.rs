@@ -6,15 +6,19 @@ use actix_web::http::{StatusCode, header};
 use actix_web::{App, test, web::Data};
 use atlas_rs::config::DownloadConfig;
 use atlas_rs::maxmind_db::MaxmindDB;
+use atlas_rs::services::lookup::LookupSettings;
 use serde_json::Value;
+
+const DEFAULT_CACHE_MAX_AGE: u32 = 3600;
 
 struct SetupResult<T> {
     service: T,
     app_data: Data<MaxmindDB>,
 }
 
-async fn setup_variant(
+async fn setup_with(
     variant: &str,
+    cache_max_age: u32,
 ) -> SetupResult<
     impl Service<
         actix_http::Request,
@@ -28,11 +32,24 @@ async fn setup_variant(
     let service = test::init_service(
         App::new()
             .app_data(app_data.clone())
+            .app_data(Data::new(LookupSettings { cache_max_age }))
             .service(atlas_rs::services::lookup::handle),
     )
     .await;
 
     SetupResult { service, app_data }
+}
+
+async fn setup_variant(
+    variant: &str,
+) -> SetupResult<
+    impl Service<
+        actix_http::Request,
+        Error = actix_web::Error,
+        Response = ServiceResponse<impl MessageBody>,
+    >,
+> {
+    setup_with(variant, DEFAULT_CACHE_MAX_AGE).await
 }
 
 async fn setup() -> SetupResult<
@@ -93,7 +110,31 @@ async fn test_lookup_sets_cache_control() {
     let resp = test::call_service(&setup.service, req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let cache_control = resp.headers().get(header::CACHE_CONTROL).unwrap();
-    assert!(cache_control.to_str().unwrap().contains("max-age="));
+    assert_eq!(cache_control, "public, max-age=3600");
+}
+
+#[actix_web::test]
+async fn test_lookup_cache_control_max_age_is_configurable() {
+    let setup = setup_with(common::CITY_VARIANT, 60).await;
+    let req = test::TestRequest::get()
+        .uri("/geoip/lookup/city/214.78.120.1")
+        .to_request();
+    let resp = test::call_service(&setup.service, req).await;
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=60"
+    );
+}
+
+#[actix_web::test]
+async fn test_lookup_cache_control_can_be_disabled() {
+    let setup = setup_with(common::CITY_VARIANT, 0).await;
+    let req = test::TestRequest::get()
+        .uri("/geoip/lookup/city/214.78.120.1")
+        .to_request();
+    let resp = test::call_service(&setup.service, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
 }
 
 #[actix_web::test]
@@ -167,11 +208,17 @@ async fn test_ipv4_mapped_public_ip_is_allowed() {
 
 #[actix_web::test]
 async fn test_special_ip() {
-    assert_error_code("/geoip/lookup/city/192.168.1.1", "SPECIAL_IP").await;
+    let setup = setup().await;
+    let (status, resp) = lookup(&setup.service, "/geoip/lookup/city/192.168.1.1").await;
+
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert!(resp["results"].get("192.168.1.1").unwrap().is_null());
 }
 
 #[actix_web::test]
-async fn test_special_ips_are_rejected() {
+async fn test_special_ips_resolve_to_null() {
+    let setup = setup().await;
+
     for ip in [
         "127.0.0.1",
         "10.0.0.1",
@@ -189,13 +236,35 @@ async fn test_special_ips_are_rejected() {
         "::ffff:192.168.1.1",
         "::ffff:127.0.0.1",
     ] {
-        assert_error_code(&format!("/geoip/lookup/city/{ip}"), "SPECIAL_IP").await;
+        let (status, resp) = lookup(&setup.service, &format!("/geoip/lookup/city/{ip}")).await;
+
+        assert_eq!(status, StatusCode::OK, "{ip}: {resp}");
+        assert_eq!(resp["results"].as_object().unwrap().len(), 1, "{ip}");
+        assert!(resp["results"].get(ip).unwrap().is_null(), "{ip}: {resp}");
     }
 }
 
 #[actix_web::test]
-async fn test_special_ip_in_list_rejects_whole_request() {
-    assert_error_code("/geoip/lookup/city/214.78.120.1,10.0.0.1", "SPECIAL_IP").await;
+async fn test_special_ip_in_list_does_not_fail_the_request() {
+    let setup = setup().await;
+    let (status, resp) = lookup(
+        &setup.service,
+        "/geoip/lookup/city/214.78.120.1,10.0.0.1,::ffff:127.0.0.1",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(
+        resp["results"]["214.78.120.1"]["city"]["names"]["en"],
+        "San Diego"
+    );
+    assert!(resp["results"].get("10.0.0.1").unwrap().is_null());
+    assert!(resp["results"].get("::ffff:127.0.0.1").unwrap().is_null());
+}
+
+#[actix_web::test]
+async fn test_invalid_ip_in_list_still_fails_the_request() {
+    assert_error_code("/geoip/lookup/city/214.78.120.1,nope", "INVALID_IP").await;
 }
 
 #[actix_web::test]
