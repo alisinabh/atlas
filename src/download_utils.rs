@@ -1,15 +1,16 @@
 use crate::BoxError;
 use core::fmt;
+use flate2::read::GzDecoder;
 use futures_util::StreamExt;
-use std::env;
+use std::io::BufReader;
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::time::Duration;
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 pub const ARCHIVE_EXT: &str = ".tar.gz";
+const MMDB_EXT: &str = "mmdb";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -132,25 +133,51 @@ pub async fn download_with_basic_auth(
 pub async fn extract_db(dir: &Path, filename: &str) -> Result<(), BoxError> {
     let full_path = dir.join(filename);
 
-    let mut command = Command::new("tar");
-
-    command.arg("xfz").arg(&full_path).arg("-C").arg(dir);
-
-    if env::consts::OS != "macos" {
-        command.arg("--wildcards");
-    }
-
-    let output = command.arg("*.mmdb").output().await?;
-
-    if !output.status.success() {
-        return Err(format!(
-            "Failed to extract archive: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )
-        .into());
-    }
+    let (archive_path, target_dir) = (full_path.clone(), dir.to_path_buf());
+    tokio::task::spawn_blocking(move || extract_mmdb_files(&archive_path, &target_dir)).await??;
 
     tokio::fs::remove_file(full_path).await?;
+
+    Ok(())
+}
+
+/// Unpacks every regular `*.mmdb` file of a `.tar.gz` archive into `dir`, keeping its relative path.
+///
+/// Fails on entries that could escape `dir` and if the archive contains no `.mmdb` file.
+fn extract_mmdb_files(archive_path: &Path, dir: &Path) -> Result<(), BoxError> {
+    let file = std::fs::File::open(archive_path)?;
+    let mut archive = tar::Archive::new(GzDecoder::new(BufReader::new(file)));
+    archive.set_preserve_permissions(false);
+
+    let mut extracted = 0;
+
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+
+        if !entry.header().entry_type().is_file()
+            || path.extension().is_none_or(|ext| ext != MMDB_EXT)
+        {
+            continue;
+        }
+
+        if !path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return Err(format!("Refusing to extract unsafe path {}", path.display()).into());
+        }
+
+        if !entry.unpack_in(dir)? {
+            return Err(format!("Refusing to extract unsafe path {}", path.display()).into());
+        }
+
+        extracted += 1;
+    }
+
+    if extracted == 0 {
+        return Err("Failed to extract archive: no .mmdb file found".into());
+    }
 
     Ok(())
 }

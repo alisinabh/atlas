@@ -1,8 +1,9 @@
 #![allow(dead_code)]
 
 use atlas_rs::config::DownloadConfig;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use tempfile::TempDir;
 
 pub const CITY_VARIANT: &str = "GeoIP2-City-Test";
@@ -28,25 +29,28 @@ pub fn temp_db_dir(variant: &str) -> TempDir {
 
 /// Builds `<dir_name>.tar.gz` containing `<dir_name>/<variant>.mmdb` with the given contents.
 pub fn make_archive(dir_name: &str, variant: &str, mmdb: &[u8]) -> Vec<u8> {
-    let work = TempDir::new().unwrap();
-    let db_dir = work.path().join(dir_name);
-    std::fs::create_dir(&db_dir).unwrap();
-    std::fs::write(db_dir.join(format!("{variant}.mmdb")), mmdb).unwrap();
-    std::fs::write(db_dir.join("LICENSE.txt"), "license").unwrap();
+    raw_archive(&[
+        (&format!("{dir_name}/{variant}.mmdb"), mmdb),
+        (&format!("{dir_name}/LICENSE.txt"), b"license"),
+    ])
+}
 
-    let archive = work.path().join("archive.tar.gz");
-    let status = Command::new("tar")
-        .env("COPYFILE_DISABLE", "1")
-        .arg("czf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(work.path())
-        .arg(dir_name)
-        .status()
-        .unwrap();
-    assert!(status.success());
+/// Builds a `.tar.gz` of regular files with the given raw (unvalidated) entry names.
+pub fn raw_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
 
-    std::fs::read(archive).unwrap()
+    for (name, contents) in entries {
+        let mut header = tar::Header::new_gnu();
+        let raw_name = &mut header.as_old_mut().name;
+        raw_name[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_size(contents.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        builder.append(&header, *contents).unwrap();
+    }
+
+    builder.into_inner().unwrap().finish().unwrap()
 }
 
 pub fn city_mmdb() -> Vec<u8> {

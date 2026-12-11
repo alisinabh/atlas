@@ -1,6 +1,6 @@
 ARG DEBIAN_RELEASE=trixie
 
-FROM rust:1.99.1-$DEBIAN_RELEASE AS builder
+FROM rust:1.100.1-$DEBIAN_RELEASE AS builder
 
 WORKDIR /app
 
@@ -9,21 +9,20 @@ COPY Cargo.* ./
 
 RUN cargo build --release
 
-FROM debian:$DEBIAN_RELEASE-slim AS runtime
+# Distroless has no shell, so prepare the DB directory here and copy it over.
+RUN mkdir -p /out/db
 
-# Apply Debian security updates newer than the base image, so a stale base tag
-# doesn't ship known CVEs. Build with `--pull --no-cache-filter runtime` to refresh.
-RUN apt-get update \
-    && apt-get upgrade -y \
-    && apt-get install -y openssl ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+# Distroless (glibc + libgcc + ca-certificates, no shell/apt/perl) keeps the
+# runtime free of unused Debian packages. The debian13 suffix must match
+# DEBIAN_RELEASE (trixie) so glibc matches the builder. There is no package
+# manager: refresh security fixes by rebuilding with `--pull`.
+FROM gcr.io/distroless/cc-debian13 AS runtime
 
-COPY --from=builder /app/target/release/atlas /usr/local/bin/
+COPY --from=builder /app/target/release/atlas /usr/local/bin/atlas
+COPY --from=builder --chown=65534:65534 /out/db /opt/atlas/db
 
-RUN mkdir -p /opt/atlas/db && chown nobody:root /opt/atlas/db
-
-USER nobody
+USER 65534:65534
 
 ENV DB_PATH=/opt/atlas/db
 
-CMD ["atlas"]
+ENTRYPOINT ["/usr/local/bin/atlas"]

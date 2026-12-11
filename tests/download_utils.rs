@@ -205,3 +205,51 @@ async fn test_extract_db_corrupt_archive() {
 
     assert!(extract_db(dir.path(), &archive).await.is_err());
 }
+
+#[tokio::test]
+async fn test_extract_db_rejects_path_traversal() {
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let archive = format!("{DIR_NAME}.tar.gz");
+    std::fs::write(
+        target.join(&archive),
+        common::raw_archive(&[("../escaped.mmdb", b"evil")]),
+    )
+    .unwrap();
+
+    let err = extract_db(&target, &archive).await.unwrap_err();
+
+    assert!(err.to_string().contains("unsafe path"), "{err}");
+    assert!(!dir.path().join("escaped.mmdb").exists());
+}
+
+#[tokio::test]
+async fn test_extract_db_rejects_absolute_path() {
+    let dir = TempDir::new().unwrap();
+    let archive = format!("{DIR_NAME}.tar.gz");
+    let outside = dir.path().join("absolute.mmdb");
+    std::fs::write(
+        dir.path().join(&archive),
+        common::raw_archive(&[(outside.to_str().unwrap(), b"evil")]),
+    )
+    .unwrap();
+
+    assert!(extract_db(dir.path(), &archive).await.is_err());
+    assert!(!outside.exists());
+}
+
+#[tokio::test]
+async fn test_extract_db_without_mmdb_fails() {
+    let dir = TempDir::new().unwrap();
+    let archive = format!("{DIR_NAME}.tar.gz");
+    std::fs::write(
+        dir.path().join(&archive),
+        common::raw_archive(&[(&format!("{DIR_NAME}/LICENSE.txt"), b"license")]),
+    )
+    .unwrap();
+
+    let err = extract_db(dir.path(), &archive).await.unwrap_err();
+
+    assert!(err.to_string().contains("no .mmdb file"), "{err}");
+}
