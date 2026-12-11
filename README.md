@@ -7,85 +7,226 @@
 [![Docker image size](https://img.shields.io/docker/image-size/alisinabh/atlas?sort=semver)](https://hub.docker.com/r/alisinabh/atlas)
 [![Docker pulls](https://img.shields.io/docker/pulls/alisinabh/atlas)](https://hub.docker.com/r/alisinabh/atlas)
 
-Atlas is a geoip HTTP service built in Rust, designed to simplify IP GeoLocation by automatically
-managing MaxMind databases. It ensures that users have up-to-date IP data without the hassle of
-manual downloads and updates. This tool is perfect for services who need reliable and fast
-IP GeoLocation lookup in their applications using a very simple HTTP API.
+Atlas is a GeoIP HTTP service built in Rust. It downloads a [MaxMind](https://www.maxmind.com) database,
+keeps it up to date and answers IP geolocation lookups over a very simple HTTP API, so your
+services get current IP data without handling database files themselves.
 
 Learn more about Atlas in [**my blog post here**](https://hackernoon.com/ip-geo-location-local-database-vs-remote-apifinding-the-middle-ground-with-atlas).
 
+| | |
+|---|---|
+| Docker image | [`alisinabh/atlas`](https://hub.docker.com/r/alisinabh/atlas) |
+| Source | https://github.com/alisinabh/atlas |
+| Live demo and API docs | https://atlas-rs.fly.dev/swagger-ui/ |
+
+This is not MongoDB Atlas or Ariga's Atlas schema tool.
+
+This README describes the `main` branch. For a released version, read the README at its tag,
+for example https://github.com/alisinabh/atlas/blob/v0.0.6/README.md.
+
 ## Features
 
-- Automatic Database Updates: Automatically downloads and updates MaxMind's GeoIP databases.
-- Dead-simple HTTP API: Atlas has a very simple HTTP API that users can use and query IP Data.
-- Efficient and Low Memory Footprint: Built with Rust for safety and performance also to minimize memory footprint during database updates and normal operations.
-- Configurable: Allows users to select which edition of the MaxMind databases they want to use (e.g., GeoLite2, GeoIP2, Enterprise, ISP).
+- Automatic database updates: downloads MaxMind's GeoIP databases and keeps them current.
+- Dead-simple HTTP API: one lookup endpoint, up to 50 addresses per request.
+- Low memory footprint: a single small binary; the database is the only sizeable thing it holds in memory.
+- Configurable: choose the MaxMind edition to serve (GeoLite2, GeoIP2, Enterprise, ISP, ...).
 
-## Running Atlas
+## Quick start
 
-To run Atlas, you can choose one of the methods below.
-
-### Using Docker (Recommended)
-
-We automatically build docker images of Atlas and push them to [docker hub](https://hub.docker.com/r/alisinabh/atlas).
-
-You can easily run our docker image which automatically downloads the latest MaxMind DB like this.
+You need a MaxMind account ID and license key. GeoLite2 databases are free:
+https://dev.maxmind.com/geoip/geolite2-free-geolocation-data
 
 ```
-docker run -it --rm \
-  -e "MAXMIND_ACCOUNT_ID={account id here}" \
-  -e "MAXMIND_LICENSE_KEY={license_key_here}" \
+docker run --rm \
+  -e MAXMIND_ACCOUNT_ID={account id here} \
+  -e MAXMIND_LICENSE_KEY={license key here} \
   -p 8080:8080 \
-  alisinabh/atlas
+  alisinabh/atlas:v0.0.6
 ```
 
-Same image can be used for deploying Atlas to Kubernetes or other orchestration platforms. By default, the databases will be saved at
-`/opt/atlas/db` directory. It is recommended to mount this path to a persistant storage medium to avoid downloading a new DB on every restart.
+Replace `v0.0.6` with the newest release, see [Choosing an image version](#choosing-an-image-version).
+Then look up an address:
 
-The image is built on [distroless](https://github.com/GoogleContainerTools/distroless) and runs as an unprivileged user. It has no shell
-or package manager, so `docker exec ... sh` is not available. Use the `/health` endpoint for health checks.
+```
+curl http://localhost:8080/geoip/lookup/city/8.8.8.8
+```
 
-For more configuration variables, visit [Configuration](#configuration) section.
+## API
+
+### `GET /geoip/lookup/{lookup_type}/{ip_addresses}`
+
+`ip_addresses` is one IPv4 or IPv6 address, or up to 50 of them separated by commas.
+
+`lookup_type` selects the kind of record. An Atlas instance serves **one** database
+(`MAXMIND_DB_VARIANT`), so the lookup type has to match it:
+
+| `lookup_type` | MaxMind database | Free edition ID |
+|---|---|---|
+| `city` | GeoLite2 City, GeoIP2 City | `GeoLite2-City` (the default) |
+| `country` | GeoLite2 Country, GeoIP2 Country; also answered by City databases | `GeoLite2-Country` |
+| `asn` | GeoLite2 ASN | `GeoLite2-ASN` |
+| `isp` | GeoIP2 ISP | |
+| `anonymous_ip` | GeoIP2 Anonymous IP | |
+| `connection_type` | GeoIP2 Connection Type | |
+| `density_income` | GeoIP2 DensityIncome | |
+| `enterprise` | GeoIP2 Enterprise | |
+
+Paid GeoIP2 editions use the edition ID shown in your MaxMind account. To serve two databases,
+for example City and ASN, run two instances.
+
+A response maps every requested address to its record. This one is from
+`/geoip/lookup/city/8.8.8.8,10.0.0.1`, with the translated `names` cut down to English:
+
+```json
+{
+  "results": {
+    "8.8.8.8": {
+      "continent": { "code": "NA", "geoname_id": 6255149, "names": { "en": "North America" } },
+      "country": { "geoname_id": 6252001, "iso_code": "US", "names": { "en": "United States" } },
+      "location": { "accuracy_radius": 1000, "latitude": 37.751, "longitude": -97.822, "time_zone": "America/Chicago" },
+      "registered_country": { "geoname_id": 6252001, "iso_code": "US", "names": { "en": "United States" } }
+    },
+    "10.0.0.1": null
+  },
+  "database_build_epoch": 1796752516
+}
+```
+
+A result is `null`, with status `200`, when:
+
+- the address is not in the database,
+- the database has no data for the lookup type (an `asn` lookup on a City database),
+- the address is private, loopback, link-local, multicast or otherwise not publicly routable.
+
+So a response full of `null`s usually means the lookup type does not match the database.
+
+Errors are status `400` with `{"error": {"message": "...", "code": "..."}}`:
+
+| `code` | Cause |
+|---|---|
+| `INVALID_IP` | An entry is not an IP address. This includes an empty entry, such as a trailing comma. |
+| `TOO_MANY_IPS` | More than 50 addresses. |
+| `INVALID_LOOKUP_TYPE` | `lookup_type` is not one of the values above. |
+
+Lookup responses carry `Cache-Control: public, max-age=3600`, see `LOOKUP_CACHE_MAX_AGE_SECONDS`.
+
+### `GET /health`
+
+Returns `200` with the body `Ok` once the service is up. Use it for readiness and liveness checks.
+
+### OpenAPI
+
+Atlas generates an OpenAPI 3.1 specification. With `SWAGGER_UI_ENABLED=true` an instance serves it at
+`/api-docs/openapi.json` and a Swagger UI at `/swagger-ui/`. The `main` branch is hosted at
+https://atlas-rs.fly.dev/api-docs/openapi.json and https://atlas-rs.fly.dev/swagger-ui/.
+
+## Deploying
+
+Ready to use examples:
+
+- **Docker Compose:** [`examples/compose.yaml`](examples/compose.yaml)
+- **Kubernetes:** [`examples/kubernetes.yaml`](examples/kubernetes.yaml)
+- **Fly.io:** [`fly.toml`](fly.toml), the configuration of the live demo
+
+### What to know before you write your own
+
+- **Port:** Atlas listens on `0.0.0.0:8080` (`HOST`, `PORT`).
+- **No authentication and no rate limiting.** Keep it on a private network, next to the services
+  that call it. Do not expose it to the internet.
+- **Startup:** Atlas only starts listening once a database is loaded. On an empty `DB_PATH` it
+  downloads one first, so allow for that in startup probes. If no database can be loaded or
+  downloaded, for example because the credentials are missing, the process exits with an error.
+- **Storage:** `DB_PATH` (`/opt/atlas/db` in the image) is the only place Atlas writes to. Mount a
+  persistent volume there, otherwise every restart downloads the database again, and MaxMind limits
+  how often an account may download. The rest of the filesystem can be read-only.
+- **One volume per instance.** Do not share a `DB_PATH` between running instances.
+- **User:** the container runs as `65534:65534`, and the volume must be writable for it
+  (`fsGroup: 65534` on Kubernetes).
+- **Memory:** the whole database is held in memory, and twice while an update is swapped in. Plan
+  for about twice the size of the `.mmdb` file. The demo serves `GeoLite2-City` on a 256 MB machine.
+- **No shell in the image.** It is built on [distroless](https://github.com/GoogleContainerTools/distroless),
+  so `docker exec ... sh` and health checks that run a command inside the container do not work.
+  Use HTTP checks against `/health`.
+- **Updates:** Atlas checks for a new database every `DB_UPDATE_INTERVAL_SECONDS` and retries after
+  5 minutes if that fails. Lookups keep being served from the current database meanwhile.
+
+### Choosing an image version
+
+Pin a release tag, such as `alisinabh/atlas:v0.0.6`, and upgrade deliberately. Do not deploy `latest`.
+
+To find the newest stable release, ask GitHub. Both of these skip pre-releases:
+
+```
+gh release view --repo alisinabh/atlas --json tagName --jq .tagName
+curl -fsS https://api.github.com/repos/alisinabh/atlas/releases/latest | jq -r .tag_name
+```
+
+Every release `vX.Y.Z` has an image tag of the same name on [Docker Hub](https://hub.docker.com/r/alisinabh/atlas/tags).
+The `main` tag follows the `main` branch and is for trying unreleased changes.
+
+### Commands
+
+The image runs `atlas`, which is the same as `atlas server`.
+
+| Command | What it does |
+|---|---|
+| `atlas server` | Loads or downloads the database, then serves the API and keeps the database updated. |
+| `atlas init` | Loads or downloads the database, then exits. Useful to fill a volume ahead of time. |
+| `atlas spec` | Writes the OpenAPI specification to `openapi-spec.json` in the current directory. |
+
+To run another command in the container, name the binary:
+`docker run ... alisinabh/atlas:v0.0.6 atlas init`, or `args: ["atlas", "init"]` on Kubernetes.
+
+`atlas spec` needs a writable working directory, which the image does not have. Run it from a source
+build, or fetch `/api-docs/openapi.json` from a running instance instead.
 
 ### Compiling from source
 
-Firstly, make sure you have rustc and cargo installed. Then after cloning the repository you can
-simply run the following command to build a release binary to use in your service.
+With `rustc` and `cargo` installed, clone the repository and run:
 
 ```
 cargo build --release
 ```
 
-You can find the release binaries at `target/release/atlas`. Then you can run atlas by running
-`./target/release/atlas` in your terminal. The `DB_PATH` directory is created on startup if it
-does not exist.
-
-## API Documentation
-
-Atlas generates OpenApi 3.0 specifications for its APIs. We host our main branch docs at https://atlas-rs.fly.dev/swagger-ui/.
-
-You can also enable the `/swagger-ui` endpoint locally or in your deployments by setting `SWAGGER_UI_ENABLED` to `true`.
+The binary is `target/release/atlas`. Set `DB_PATH` to a directory you can write to; it is created
+on startup if it does not exist.
 
 ## Configuration
 
-Atlas uses OS environment variables for configuration. Here are the list of environment variables
-that atlas looks into.
+Atlas is configured through environment variables only.
 
-- `MAXMIND_ACCOUNT_ID`: Your Maxmind Account ID used to download the database. **Required** (Get GeoLite2 databses for free at https://dev.maxmind.com/geoip/geolite2-free-geolocation-data)
-- `MAXMIND_LICENSE_KEY`: Your Maxmind license key used to download the database. **Required** (Generate a License Key from maxmind portal)
-- `MAXMIND_DB_VARIANT`: (Also called Edition ID) The database edition to used. Default is `GeoLite2-City`.
-- `MAXMIND_DB_DOWNLOAD_URL`: Database download URL (only change if your download URL differs). Default is `https://download.maxmind.com/geoip/databases/{VARIANT}/download?suffix=tar.gz`. `{VARIANT}` literal will be replaced by `MAXMIND_DB_VARIANT` value. Must use `https` (plain `http` is only allowed for `localhost`) unless `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` is set.
-- `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP`: If set to `true`, `MAXMIND_DB_DOWNLOAD_URL` may use plain `http` for any host, e.g. a mirror on your local network. Your Maxmind credentials are then sent unencrypted. Default is `false`.
+| Variable | Default | Description |
+|---|---|---|
+| `MAXMIND_ACCOUNT_ID` | | MaxMind account ID. Needed whenever a database has to be downloaded. |
+| `MAXMIND_LICENSE_KEY` | | MaxMind license key, generated in the MaxMind portal. Needed whenever a database has to be downloaded. |
+| `MAXMIND_DB_VARIANT` | `GeoLite2-City` | The MaxMind edition ID of the database to serve. |
+| `MAXMIND_DB_DOWNLOAD_URL` | MaxMind's download URL | Only change it if you download from a mirror. `{VARIANT}` is replaced by `MAXMIND_DB_VARIANT`. Must be `https`; plain `http` is only accepted for `localhost` unless `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` is set. The default is `https://download.maxmind.com/geoip/databases/{VARIANT}/download?suffix=tar.gz`. |
+| `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` | `false` | `true` allows a plain `http` download URL for any host, for example a mirror on your local network. Your MaxMind credentials are then sent unencrypted. |
+| `DB_PATH` | `/opt/atlas/db` | Directory the databases are stored in. |
+| `DB_REMOVE_OLD_VERSIONS` | `false` | `true` removes every other `{MAXMIND_DB_VARIANT}_*` directory in `DB_PATH` once a database is loaded, at startup and after each update. This keeps leftovers of failed updates from filling the disk. By default only the version that an update has just replaced is removed. |
+| `DB_UPDATE_INTERVAL_SECONDS` | `86400` | How often to check for a new database, in seconds. |
+| `HOST` | `0.0.0.0` | Address to listen on. |
+| `PORT` | `8080` | Port to listen on. |
+| `SWAGGER_UI_ENABLED` | `false` | `true` serves Swagger UI at `/swagger-ui/` and the specification at `/api-docs/openapi.json`. |
+| `LOOKUP_CACHE_MAX_AGE_SECONDS` | `3600` | How long clients and proxies may cache lookup responses, sent as `Cache-Control: public, max-age=...`. `0` sends no `Cache-Control` header. |
 
-<!-- -->
+Boolean values must be exactly `true` or `false`. An invalid value stops Atlas at startup with an error
+that names the variable.
 
-- `DB_PATH`: Default path to save databases in. Default is `/opt/atlas/db`.
-- `DB_REMOVE_OLD_VERSIONS`: If set to `true`, every other `{MAXMIND_DB_VARIANT}_*` directory in `DB_PATH` is removed once a database is loaded, at startup and after each update. This keeps leftovers of failed updates from filling the disk. By default only the version that an update has just replaced is removed. Default is `false`.
-- `DB_UPDATE_INTERVAL_SECONDS`: How often to check for updates in seconds. Default is a day (86400s).
-- `HOST`: Host to serve Atlas API on. Default is `0.0.0.0`.
-- `PORT`: Port number to serve Atlas API on. Default is `8080`.
-- `SWAGGER_UI_ENABLED`: If set to `true` swagger UI will be served on `http://{HOST}:{PORT}/swagger-ui` endpoint. Default is `false`.
-- `LOOKUP_CACHE_MAX_AGE_SECONDS`: How long clients and proxies may cache lookup responses, sent as `Cache-Control: public, max-age=...`. Set to `0` to send no `Cache-Control` header. Default is an hour (3600s).
+The credentials are not needed while a usable database is already in `DB_PATH`, but without them it is
+never updated.
+
+## Common mistakes
+
+- **Every result is `null`.** The lookup type does not match the database. `asn`, `isp` and the other
+  types each need an instance with the matching `MAXMIND_DB_VARIANT`.
+- **The container restarts in a loop on first start.** It has no database and cannot download one.
+  Check `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY`, and that the volume is writable for user `65534`.
+- **A health check that runs `curl` or `wget` inside the container.** The image has neither. Check
+  `/health` over HTTP from outside the container.
+- **No volume on `DB_PATH`.** The database is downloaded again on every restart.
+- **Deploying `latest`.** Pin a release, see [Choosing an image version](#choosing-an-image-version).
+- **Exposing Atlas publicly.** It has no authentication.
 
 ## Contribution
 
