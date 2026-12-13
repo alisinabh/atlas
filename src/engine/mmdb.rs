@@ -1,9 +1,12 @@
+mod raw;
+
 use super::{LookupType, write_map};
 use maxminddb::{MaxMindDbError, Reader, geoip2};
 use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, path::Path};
 
-/// MMDB files with the record layout of MaxMind's GeoIP2 and GeoLite2 databases
+/// MMDB files. The typed lookups expect the record layout of MaxMind's GeoIP2 and GeoLite2
+/// databases, `raw` takes any layout.
 #[derive(Debug)]
 pub struct MmdbEngine {
     reader: Reader<Vec<u8>>,
@@ -30,6 +33,7 @@ impl MmdbEngine {
             LookupType::DensityIncome => self.write_typed::<geoip2::DensityIncome>(ips, out),
             LookupType::Enterprise => self.write_typed::<geoip2::Enterprise>(ips, out),
             LookupType::Isp => self.write_typed::<geoip2::Isp>(ips, out),
+            LookupType::Raw => self.write_raw(ips, out),
         }
     }
 
@@ -48,6 +52,15 @@ impl MmdbEngine {
                 .flatten();
 
             record.is_some_and(|record| serde_json::to_writer(out, &record).is_ok())
+        });
+    }
+
+    /// Writes each record as it is stored, whatever its layout
+    fn write_raw(&self, ips: &[IpAddr], out: &mut Vec<u8>) {
+        write_map(ips, out, |ip, out| {
+            self.reader
+                .lookup(ip)
+                .is_ok_and(|result| raw::write_record(&result, out))
         });
     }
 }

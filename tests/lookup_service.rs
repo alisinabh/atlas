@@ -454,3 +454,65 @@ async fn test_lookup_type_not_in_db_returns_null() {
     assert_eq!(status, StatusCode::OK);
     assert!(resp["results"]["214.78.120.1"].is_null(), "{resp}");
 }
+
+#[actix_web::test]
+async fn test_raw_lookup_on_a_city_database() {
+    let setup = setup().await;
+    let ips = "214.78.120.1,89.160.20.112,2001:218::1,1.1.1.1,10.0.0.1";
+    let (status, raw) = lookup(&setup.service, &format!("/geoip/lookup/raw/{ips}")).await;
+    let (_, city) = lookup(&setup.service, &format!("/geoip/lookup/city/{ips}")).await;
+
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    assert_eq!(raw, city);
+    assert_eq!(
+        raw["results"]["214.78.120.1"]["city"]["names"]["en"],
+        "San Diego"
+    );
+    assert_eq!(raw["results"]["2001:218::1"]["country"]["iso_code"], "JP");
+    assert!(raw["results"]["1.1.1.1"].is_null(), "{raw}");
+    assert!(raw["results"]["10.0.0.1"].is_null(), "{raw}");
+}
+
+/// A database with another record layout than GeoIP2
+#[actix_web::test]
+async fn test_raw_lookup_on_the_decoder_database() {
+    const RECORD: &str = r#"{"array":[1,2,3],"boolean":true,"bytes":[0,0,0,42],"double":42.123456,"float":1.1,"int32":-268435456,"map":{"mapX":{"arrayX":[7,8,9],"utf8_stringX":"hello"}},"uint128":1329227995784915872903807060280344576,"uint16":100,"uint32":268435456,"uint64":1152921504606846976,"utf8_string":"unicode! ☯ - ♫"}"#;
+
+    let setup = setup_variant("MaxMind-DB-test-decoder").await;
+    let req = test::TestRequest::get()
+        .uri("/geoip/lookup/raw/1.1.1.1,10.0.0.1,9.9.9.9,1.1.1.1,1000::1234:1")
+        .to_request();
+    let resp = test::call_service(&setup.service, req).await;
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=3600"
+    );
+
+    let body = test::read_body(resp).await;
+
+    assert_eq!(
+        std::str::from_utf8(&body).unwrap(),
+        format!(
+            r#"{{"results":{{"1.1.1.1":{RECORD},"10.0.0.1":null,"9.9.9.9":null,"1000::1234:1":{RECORD}}},"database_build_epoch":{}}}"#,
+            setup.app_data.current().build_epoch()
+        )
+    );
+
+    // The typed lookups find none of their fields in this database
+    let (status, resp) = lookup(&setup.service, "/geoip/lookup/city/1.1.1.1").await;
+
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert!(resp["results"]["1.1.1.1"].is_null(), "{resp}");
+}
+
+#[actix_web::test]
+async fn test_raw_lookup_errors() {
+    assert_error_code("/geoip/lookup/raw/nope", "INVALID_IP").await;
+    assert_error_code("/geoip/lookup/Raw/1.1.1.1", "INVALID_LOOKUP_TYPE").await;
+}
