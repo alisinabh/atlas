@@ -1,4 +1,7 @@
-use crate::{BoxError, engine::MMDB_EXT};
+use crate::{
+    BoxError,
+    engine::{BIN_EXT, MMDB_EXT},
+};
 use core::fmt;
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
@@ -14,9 +17,6 @@ pub const ARCHIVE_EXT: &str = ".tar.gz";
 
 /// How a ZIP archive with at least one file starts
 pub const ZIP_SIGNATURE: [u8; 4] = *b"PK\x03\x04";
-
-/// IP2Location's own database format
-pub(crate) const BIN_EXT: &str = "bin";
 
 /// The extensions of a database file in an archive, in any case
 const DB_EXTS: [&str; 2] = [MMDB_EXT, BIN_EXT];

@@ -185,13 +185,19 @@ impl Ip2LocationConfig {
 /// Whether `code` is a package that can be served. The error names `IP2LOCATION_DB_CODE`.
 ///
 /// A code becomes a directory name and a part of a URL, so it is letters and digits only. Only
-/// the MMDB packages can be loaded, and a package of another format is refused before it is
+/// the MMDB and the BIN packages can be loaded (`DB11LITEMMDB`, `DB11LITEBIN`,
+/// `DB11LITEBINIPV6`). A package of another format, which is CSV, is refused before it is
 /// downloaded: downloads are limited per account.
 pub(crate) fn validate_package_code(code: &str) -> Result<(), String> {
+    let normalized = normalize_package_code(code);
+
     let reason = if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         "a package code has letters and digits only"
-    } else if !normalize_package_code(code).ends_with("MMDB") {
-        "BIN packages are not supported yet, use an MMDB package such as DB11LITEMMDB"
+    } else if !["MMDB", "BIN", "BINIPV6"]
+        .iter()
+        .any(|format| normalized.ends_with(format))
+    {
+        "only MMDB and BIN packages can be served, such as DB11LITEMMDB or DB11LITEBIN"
     } else {
         return Ok(());
     };

@@ -4,10 +4,9 @@ use crate::{
     config::{Ip2LocationConfig, normalize_package_code, percent_encode, validate_package_code},
     database::Database,
     download_utils::{
-        BIN_EXT, CONNECT_TIMEOUT, READ_TIMEOUT, ZIP_SIGNATURE, extract_db_from_zip,
-        validate_download_url,
+        CONNECT_TIMEOUT, READ_TIMEOUT, ZIP_SIGNATURE, extract_db_from_zip, validate_download_url,
     },
-    engine::{Engine, MMDB_EXT},
+    engine::{BIN_EXT, Engine, MMDB_EXT},
 };
 use futures_util::StreamExt;
 use std::path::{Path, PathBuf};
@@ -91,8 +90,7 @@ impl Ip2LocationSource {
     }
 
     /// The archive names its files as it likes, so the database is stored under a name that the
-    /// package code gives: `{CODE}.mmdb` for an MMDB package and `{CODE}.bin` for any other.
-    /// `fetch` refuses the other ones until there is an engine for them.
+    /// package code gives: `{CODE}.mmdb` for an MMDB package and `{CODE}.bin` for a BIN package.
     pub fn db_file(&self, version_dir: &Path) -> PathBuf {
         let ext = if self.config.code.ends_with("MMDB") {
             MMDB_EXT

@@ -89,6 +89,8 @@ impl LookupResult {
             .item(LookupResult::country_schema())
             .item(LookupResult::density_income_schema())
             .item(LookupResult::isp_schema())
+            .item(LookupResult::ip2location_schema())
+            .item(LookupResult::ip2proxy_schema())
             .item(LookupResult::raw_schema());
 
         utoipa::openapi::Schema::AnyOf(builder.into())
@@ -666,6 +668,127 @@ impl LookupResult {
                     .schema_type(Type::String)
                     .examples([json!("ACME")]),
             )
+    }
+
+    fn text(example: &str) -> ObjectBuilder {
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .examples([example])
+    }
+
+    /// The fields of IP2Location's BIN packages `DB1` to `DB26`
+    fn ip2location_schema() -> ObjectBuilder {
+        const TEXT_FIELDS: &[(&str, &str)] = &[
+            ("country_code", "US"),
+            ("country_name", "United States of America"),
+            ("region_name", "California"),
+            ("city_name", "Mountain View"),
+            ("isp", "Google LLC"),
+            ("domain", "google.com"),
+            ("zip_code", "94043"),
+            ("time_zone", "-07:00"),
+            ("net_speed", "T1"),
+            ("idd_code", "1"),
+            ("area_code", "650"),
+            ("weather_station_code", "USCA0746"),
+            ("weather_station_name", "Mountain View"),
+            ("mcc", "310"),
+            ("mnc", "004"),
+            ("mobile_brand", "Verizon"),
+            ("usage_type", "DCH"),
+            ("address_type", "A"),
+            ("category", "IAB19-11"),
+            ("district", "Santa Clara County"),
+            ("asn", "15169"),
+            ("as", "Google LLC"),
+            ("as_domain", "google.com"),
+            ("as_usage_type", "DCH"),
+            ("as_cidr", "8.8.8.0/24"),
+        ];
+
+        let mut obj = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .title(Some("Ip2LocationLookupResult"))
+            .description(Some(
+                "The record of an IP2Location database in BIN format. It has the fields of the \
+                 package of the database, a `DB1` database only the country. Values are returned \
+                 as they are stored: text without data is `-`, and `latitude` and `longitude` \
+                 without data are `0.0`.",
+            ));
+
+        for (key, example) in TEXT_FIELDS {
+            obj = obj.property(*key, Self::text(example));
+        }
+
+        obj.property(
+            "latitude",
+            ObjectBuilder::new()
+                .schema_type(Type::Number)
+                .examples([37.40599]),
+        )
+        .property(
+            "longitude",
+            ObjectBuilder::new()
+                .schema_type(Type::Number)
+                .examples([-122.078514]),
+        )
+        .property(
+            "elevation",
+            ObjectBuilder::new()
+                .schema_type(SchemaType::from_iter([Type::Number, Type::Null]))
+                .description(Some(
+                    "In meters. `null` if the database stores no number for it.",
+                ))
+                .examples([32.0]),
+        )
+    }
+
+    /// The fields of IP2Location's BIN packages `PX1` to `PX12`
+    fn ip2proxy_schema() -> ObjectBuilder {
+        const TEXT_FIELDS: &[(&str, &str)] = &[
+            ("country_code", "US"),
+            ("country_name", "United States of America"),
+            ("region_name", "California"),
+            ("city_name", "Mountain View"),
+            ("isp", "Google LLC"),
+            ("proxy_type", "DCH"),
+            ("domain", "google.com"),
+            ("usage_type", "DCH"),
+            ("asn", "15169"),
+            ("as", "Google LLC"),
+            ("last_seen", "3"),
+            ("threat", "-"),
+            ("provider", "-"),
+            ("fraud_score", "0"),
+        ];
+
+        let mut obj = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .title(Some("Ip2ProxyLookupResult"))
+            .description(Some(
+                "The record of an IP2Proxy database in BIN format. It has the fields of the \
+                 package of the database, a `PX1` database only the country and `is_proxy`. \
+                 Values are returned as they are stored, so text without data is `-`. `is_proxy` \
+                 is the one field that is not stored.",
+            ));
+
+        for (key, example) in TEXT_FIELDS {
+            obj = obj.property(*key, Self::text(example));
+        }
+
+        obj.property(
+            "is_proxy",
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .enum_values(Some([0, 1, 2]))
+                .description(Some(
+                    "Not stored, but derived the way IP2Proxy's own libraries do it: `0` if \
+                     the country code or the proxy type is `-`, `2` if the proxy type is `DCH` \
+                     (data center), `SES` (search engine robot) or `AIC` (AI crawler), and `1` \
+                     for any other proxy.",
+                ))
+                .examples([2]),
+        )
     }
 
     /// Without a type, because a record need not be an object

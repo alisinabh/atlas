@@ -516,3 +516,169 @@ async fn test_raw_lookup_errors() {
     assert_error_code("/geoip/lookup/raw/nope", "INVALID_IP").await;
     assert_error_code("/geoip/lookup/Raw/1.1.1.1", "INVALID_LOOKUP_TYPE").await;
 }
+
+/// A service over the BIN file `file`, installed the way the IP2Location source installs the
+/// package `code`
+async fn setup_bin(
+    code: &'static str,
+    file: Vec<u8>,
+) -> (
+    impl Service<
+        actix_http::Request,
+        Error = actix_web::Error,
+        Response = ServiceResponse<impl MessageBody>,
+    >,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let version_dir = dir.path().join(format!("{code}_20240315"));
+    std::fs::create_dir(&version_dir).unwrap();
+    std::fs::write(version_dir.join(format!("{code}.bin")), file).unwrap();
+
+    // A usable database is installed, so nothing is downloaded
+    let source = common::ip2location_source(code, "http://127.0.0.1:1");
+    let app_data = atlas_rs::init_db(dir.path().to_str().unwrap(), source, false)
+        .await
+        .unwrap();
+    let service = test::init_service(
+        App::new()
+            .app_data(app_data)
+            .app_data(Data::new(LookupSettings {
+                cache_max_age: DEFAULT_CACHE_MAX_AGE,
+            }))
+            .service(atlas_rs::services::lookup::handle),
+    )
+    .await;
+
+    (service, dir)
+}
+
+/// The body of a lookup as it is sent, with its status and its content type
+async fn lookup_text<S, B>(service: &S, uri: &str) -> (StatusCode, String, String)
+where
+    S: Service<actix_http::Request, Response = ServiceResponse<B>, Error = actix_web::Error>,
+    B: MessageBody,
+{
+    let req = test::TestRequest::get().uri(uri).to_request();
+    let resp = test::call_service(service, req).await;
+    let status = resp.status();
+    let content_type = resp.headers().get(header::CONTENT_TYPE).unwrap().clone();
+    let body = test::read_body(resp).await;
+
+    (
+        status,
+        content_type.to_str().unwrap().to_string(),
+        String::from_utf8(body.to_vec()).unwrap(),
+    )
+}
+
+/// The lookup types of IP2Location's BIN files: `ip2location`, `ip2proxy`, and `raw` for both
+#[actix_web::test]
+async fn test_bin_lookup_types() {
+    use common::bin::{DB11_MOUNTAIN_VIEW, DB11_UNKNOWN, PX2_NONE, PX2_VPN, db11, px2};
+
+    // The last three are 6to4 and Teredo addresses of 10.0.0.1 and a 6to4 address of 8.8.8.8
+    const IPS: &str = "8.8.8.8,10.0.0.1,9.9.9.9,8.8.8.8,2a00:1450::1,::ffff:8.8.8.8,\
+                       2002:a00:1::,2001::f5ff:fffe,2002:808:808::";
+    // 2024-03-15
+    const BUILD_EPOCH: u64 = 1_710_460_800;
+
+    for (code, file, own, other, found, unknown) in [
+        (
+            "DB11LITEBIN",
+            db11((24, 3, 15)).build(),
+            "ip2location",
+            "ip2proxy",
+            DB11_MOUNTAIN_VIEW,
+            DB11_UNKNOWN,
+        ),
+        (
+            "PX2LITEBIN",
+            px2((24, 3, 15)).build(),
+            "ip2proxy",
+            "ip2location",
+            PX2_VPN,
+            PX2_NONE,
+        ),
+    ] {
+        let (service, _dir) = setup_bin(code, file).await;
+        let body = format!(
+            r#"{{"results":{{"8.8.8.8":{found},"10.0.0.1":null,"9.9.9.9":{unknown},"2a00:1450::1":{found},"::ffff:8.8.8.8":{found},"2002:a00:1::":null,"2001::f5ff:fffe":null,"2002:808:808::":{found}}},"database_build_epoch":{BUILD_EPOCH}}}"#
+        );
+        let nulls = format!(
+            r#"{{"results":{{"8.8.8.8":null,"10.0.0.1":null,"9.9.9.9":null,"2a00:1450::1":null,"::ffff:8.8.8.8":null,"2002:a00:1::":null,"2001::f5ff:fffe":null,"2002:808:808::":null}},"database_build_epoch":{BUILD_EPOCH}}}"#
+        );
+
+        for lookup_type in [own, "raw"] {
+            let uri = format!("/geoip/lookup/{lookup_type}/{IPS}");
+
+            assert_eq!(
+                lookup_text(&service, &uri).await,
+                (StatusCode::OK, "application/json".to_string(), body.clone()),
+                "{uri}"
+            );
+        }
+
+        // The database has no data for the lookup type of the other product, nor for GeoIP2
+        for lookup_type in [other, "city", "country", "asn", "anonymous_ip", "isp"] {
+            let uri = format!("/geoip/lookup/{lookup_type}/{IPS}");
+
+            assert_eq!(
+                lookup_text(&service, &uri).await,
+                (
+                    StatusCode::OK,
+                    "application/json".to_string(),
+                    nulls.clone()
+                ),
+                "{uri}"
+            );
+        }
+
+        let req = test::TestRequest::get()
+            .uri(&format!("/geoip/lookup/{own}/8.8.8.8"))
+            .to_request();
+        let resp = test::call_service(&service, req).await;
+
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=3600"
+        );
+    }
+}
+
+/// An MMDB database has no data for the lookup types of the BIN files
+#[actix_web::test]
+async fn test_bin_lookup_types_on_an_mmdb_database() {
+    let setup = setup().await;
+
+    for lookup_type in ["ip2location", "ip2proxy"] {
+        let (status, resp) = lookup(
+            &setup.service,
+            &format!("/geoip/lookup/{lookup_type}/214.78.120.1,10.0.0.1"),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{resp}");
+        assert!(resp["results"]["214.78.120.1"].is_null(), "{resp}");
+        assert!(resp["results"]["10.0.0.1"].is_null(), "{resp}");
+        assert_eq!(resp["results"].as_object().unwrap().len(), 2);
+    }
+}
+
+#[actix_web::test]
+async fn test_bin_lookup_errors() {
+    let (service, _dir) = setup_bin("DB11LITEBIN", common::bin::db11((24, 3, 15)).build()).await;
+
+    for (uri, code) in [
+        ("/geoip/lookup/ip2location/nope", "INVALID_IP"),
+        ("/geoip/lookup/ip2location/8.8.8.8,", "INVALID_IP"),
+        ("/geoip/lookup/IP2Location/8.8.8.8", "INVALID_LOOKUP_TYPE"),
+        ("/geoip/lookup/ip2locations/8.8.8.8", "INVALID_LOOKUP_TYPE"),
+        ("/geoip/lookup/bin/8.8.8.8", "INVALID_LOOKUP_TYPE"),
+    ] {
+        let (status, resp) = lookup(&service, uri).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {resp}");
+        assert_eq!(resp["error"]["code"], code, "{uri}: {resp}");
+    }
+}
