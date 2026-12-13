@@ -1,0 +1,29 @@
+[package]
+name = "atlas-benches"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# A separate package, so the root manifest does not refer to this directory, which the Docker
+# build does not copy. Run with `cargo bench --manifest-path benches/Cargo.toml`.
+
+[lib]
+bench = false
+
+[dev-dependencies]
+atlas-rs = { path = ".." }
+criterion = { version = "0.8", default-features = false }
+serde_json = "1.0"
+tokio = { version = "1", features = ["rt"] }
+
+[[bench]]
+name = "lookup"
+harness = false
+
+# Same as the release profile of the root package
+[profile.bench]
+lto = "fat"
+codegen-units = 1
+
+[lints.rust]
+unsafe_code = "forbid"
