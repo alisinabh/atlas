@@ -7,7 +7,7 @@ use atlas_rs::db_refresher::{UpdatableDB, start_db_update_daemon};
 use atlas_rs::engine::LookupType;
 use atlas_rs::source::{Fetched, Ip2LocationSource, MAX_DATABASE_BYTES, Source};
 use common::{
-    CITY_BUILD_EPOCH, CITY_VARIANT, IP2LOCATION_TOKEN as TOKEN, city_mmdb, dir_names,
+    CITY_BUILD_EPOCH, CITY_VARIANT, IP2LOCATION_TOKEN as TOKEN, bin, city_mmdb, dir_names,
     ip2location_archive, ip2location_config, mmdb_built_at, zip_archive,
 };
 use std::io::Write;
@@ -27,6 +27,10 @@ const CHECK_FILE: &str = "last-check";
 const ARCHIVE_DB_NAME: &str = "IP2LOCATION-LITE-DB11.MMDB";
 const DAY_SECS: u64 = 24 * 60 * 60;
 const DAY: Duration = Duration::from_secs(DAY_SECS);
+
+/// The build date of the BIN files of these tests, 2024-03-15, and midnight UTC of that day
+const BIN_DATE: (u8, u8, u8) = (24, 3, 15);
+const BIN_BUILD_EPOCH: u64 = 1_710_460_800;
 
 /// Answers the download of the package `code` with `response`, to the test token only
 async fn server_for(code: &str, response: ResponseTemplate, expected_calls: u64) -> MockServer {
@@ -172,7 +176,7 @@ fn test_names_and_paths() {
         // IP2Proxy LITE is refreshed daily, and commercial packages have their own schedules
         ("PX11LITEMMDB", "PX11LITEMMDB", "PX11LITEMMDB.mmdb", 0),
         ("DB26MMDB", "DB26MMDB", "DB26MMDB.mmdb", 0),
-        // Not fetched until there is an engine for BIN files, the names are settled
+        // A BIN package is stored as a `.bin` file
         ("DB11LITEBIN", "DB11LITEBIN", "DB11LITEBIN.bin", 13),
         (
             "DB11LITEBINIPV6",
@@ -704,29 +708,29 @@ async fn test_fetch_rejects_a_database_file_of_another_format() {
     );
 }
 
-/// There is no engine for BIN files yet. Such a package is refused before it is downloaded,
+/// There is no engine for CSV files. Such a package is refused before it is downloaded,
 /// because every start would download it again and downloads are limited per account.
 #[tokio::test]
-async fn test_bin_packages_are_refused_before_the_download() {
+async fn test_csv_packages_are_refused_before_the_download() {
     for code in [
-        "DB11LITEBIN",
-        "db11litebin",
-        "PX11LITEBIN",
-        "DB11LITEBINIPV6",
+        "DB11LITE",
+        "db11litecsv",
+        "PX11LITE",
+        "DB11LITEIPV6",
         "DB26",
     ] {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(archive_response(ip2location_archive(
                 "x.BIN",
-                b"a BIN file",
+                &bin::db11(BIN_DATE).build(),
             )))
             .expect(0)
             .mount(&server)
             .await;
         let expected = format!(
             "Invalid IP2LOCATION_DB_CODE value: {:?}, \
-             BIN packages are not supported yet, use an MMDB package such as DB11LITEMMDB",
+             only MMDB and BIN packages can be served, such as DB11LITEMMDB or DB11LITEBIN",
             code.to_ascii_uppercase()
         );
 
@@ -2144,4 +2148,247 @@ async fn test_lifecycle_leaves_other_databases_untouched() {
             "unrelated",
         ]
     );
+}
+
+/// The result of one address for a lookup type, as it is written
+fn lookup(db: &Database, lookup_type: LookupType, ip: &str) -> String {
+    let mut results = Vec::new();
+    db.current()
+        .engine
+        .write_results(lookup_type, &[ip.parse().unwrap()], &mut results);
+    let results = String::from_utf8(results).unwrap();
+
+    results
+        .strip_prefix(&format!("{{\"{ip}\":"))
+        .and_then(|results| results.strip_suffix('}'))
+        .unwrap()
+        .to_string()
+}
+
+/// A BIN package: the version directory is named after the build date in the header of the
+/// file, and the file after the code, with the extension that selects the engine
+#[tokio::test]
+async fn test_init_installs_and_serves_a_bin_package() {
+    for (code, db_name, file, lookup_type, record) in [
+        (
+            "DB11LITEBIN",
+            "IP2LOCATION-LITE-DB11.BIN",
+            bin::db11(BIN_DATE),
+            LookupType::Ip2Location,
+            bin::DB11_MOUNTAIN_VIEW,
+        ),
+        (
+            "db11litebinipv6",
+            "IP2LOCATION-LITE-DB11.IPV6.BIN",
+            bin::db11(BIN_DATE),
+            LookupType::Ip2Location,
+            bin::DB11_MOUNTAIN_VIEW,
+        ),
+        (
+            "PX2LITEBIN",
+            "sub/IP2PROXY-LITE-PX2.bin",
+            bin::px2(BIN_DATE),
+            LookupType::Ip2Proxy,
+            bin::PX2_VPN,
+        ),
+    ] {
+        let code = code.to_ascii_uppercase();
+        let version_dir = format!("{code}_20240315");
+        let db_file = format!("{code}.bin");
+        let dir = TempDir::new().unwrap();
+        let archive = ip2location_archive(db_name, &file.build());
+        // One request: the second start finds the database
+        let server = server_for(&code, archive_response(archive), 1).await;
+
+        for _ in 0..2 {
+            let db = Database::init(
+                common::ip2location_source(&code, &server.uri()),
+                path_str(&dir),
+                false,
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(db.name(), code);
+            assert_eq!(db.current().base_path, dir.path().join(&version_dir));
+            assert_eq!(db.current().build_epoch(), BIN_BUILD_EPOCH);
+            assert_eq!(dir_names(dir.path()), vec![version_dir.clone()]);
+            assert_eq!(
+                dir_names(&dir.path().join(&version_dir)),
+                vec![db_file.clone()]
+            );
+            assert_eq!(
+                std::fs::read(dir.path().join(&version_dir).join(&db_file)).unwrap(),
+                file.build()
+            );
+
+            for ip in ["8.8.8.8", "2a00:1450::1"] {
+                assert_eq!(lookup(&db, lookup_type, ip), record, "{code}");
+                assert_eq!(lookup(&db, LookupType::Raw, ip), record, "{code}");
+                assert_eq!(lookup(&db, LookupType::City, ip), "null", "{code}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_update_installs_a_newer_build_of_a_bin_package() {
+    const BIN_CODE: &str = "DB11LITEBIN";
+    const OLDER_DIR: &str = "DB11LITEBIN_20240315";
+    const NEWER_DIR: &str = "DB11LITEBIN_20240401";
+    const NEWER_BUILD_EPOCH: u64 = 1_711_929_600;
+
+    for remove_old_versions in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let server = MockServer::start().await;
+        let response = |date: (u8, u8, u8)| {
+            archive_response(ip2location_archive(
+                "IP2LOCATION-LITE-DB11.BIN",
+                &bin::db11(date).build(),
+            ))
+        };
+        Mock::given(method("GET"))
+            .and(path("/download"))
+            .and(query_param("file", BIN_CODE))
+            .respond_with(response(BIN_DATE))
+            .up_to_n_times(2)
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/download"))
+            .and(query_param("file", BIN_CODE))
+            .respond_with(response((24, 4, 1)))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let db = Database::init(
+            common::ip2location_source(BIN_CODE, &server.uri()),
+            path_str(&dir),
+            remove_old_versions,
+        )
+        .await
+        .unwrap();
+        let installed = db.current();
+
+        assert_eq!(installed.base_path, dir.path().join(OLDER_DIR));
+
+        // The same build once more: nothing changes
+        skip(DAY).await;
+        db.update_db(0).await.unwrap();
+
+        assert!(std::sync::Arc::ptr_eq(&db.current(), &installed));
+        assert_eq!(dir_names(dir.path()), vec![OLDER_DIR]);
+
+        skip(DAY).await;
+        db.update_db(0).await.unwrap();
+
+        assert_eq!(db.current().base_path, dir.path().join(NEWER_DIR));
+        assert_eq!(db.current().build_epoch(), NEWER_BUILD_EPOCH);
+        assert_eq!(dir_names(dir.path()), vec![NEWER_DIR]);
+        assert_eq!(
+            dir_names(&dir.path().join(NEWER_DIR)),
+            vec!["DB11LITEBIN.bin"]
+        );
+        assert_eq!(
+            lookup(&db, LookupType::Ip2Location, "8.8.8.8"),
+            bin::DB11_MOUNTAIN_VIEW
+        );
+    }
+}
+
+/// The header of a BIN file is checked before the file is installed
+#[tokio::test]
+async fn test_fetch_rejects_a_bin_file_that_does_not_load() {
+    let valid = bin::db11(BIN_DATE).build();
+    let mut unknown_type = valid.clone();
+    unknown_type[0] = 99;
+
+    for (code, file, reason) in [
+        (
+            "DB11LITEBIN",
+            &valid[..valid.len() - 1],
+            format!(
+                "it has {} bytes of the {} that its header declares",
+                valid.len() - 1,
+                valid.len()
+            ),
+        ),
+        (
+            "DB11LITEBIN",
+            &valid[..40],
+            "it is shorter than its header".to_string(),
+        ),
+        // A package whose type the reader has no columns for, which the ASN package may be
+        (
+            "DBASNLITEBIN",
+            &unknown_type[..],
+            "unsupported package type 99 of the product IP2Location, only the types 1 to 26 \
+             (DB1 to DB26) are known"
+                .to_string(),
+        ),
+        (
+            "DB11LITEBIN",
+            &city_mmdb()[..],
+            "it has no product code: files that were built before 2021 have none and are not \
+             supported"
+                .to_string(),
+        ),
+    ] {
+        let archive = ip2location_archive("IP2LOCATION-LITE-DB11.BIN", file);
+        let server = server_for(code, archive_response(archive), 2).await;
+        let source = common::ip2location_source(code, &server.uri());
+
+        let (fetched, versions) = fetch(&source).await;
+
+        assert_eq!(
+            message(&fetched.unwrap_err()),
+            format!("Invalid IP2Location BIN file: {reason}")
+        );
+        assert_eq!(dir_names(versions.path()), vec![".staging"]);
+
+        let dir = TempDir::new().unwrap();
+        let err = Database::init(source, path_str(&dir), false)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            message(&err),
+            format!("Invalid IP2Location BIN file: {reason}")
+        );
+        assert!(dir_names(dir.path()).is_empty());
+    }
+}
+
+/// The code says which format the package has: a BIN package whose archive holds an MMDB file
+#[tokio::test]
+async fn test_fetch_rejects_an_mmdb_file_in_a_bin_package() {
+    let archive = ip2location_archive("IP2LOCATION-LITE-DB11.MMDB", &city_mmdb());
+    let server = server_for("DB11LITEBIN", archive_response(archive), 1).await;
+
+    let (fetched, _versions) =
+        fetch(&common::ip2location_source("DB11LITEBIN", &server.uri())).await;
+
+    assert_eq!(
+        message(&fetched.unwrap_err()),
+        "Failed to extract archive: its database file is a .MMDB file, expected a .bin file"
+    );
+}
+
+/// The build date of a BIN file is in its header. One that is ahead of the clock is refused,
+/// like the build time of an MMDB file.
+#[tokio::test]
+async fn test_fetch_rejects_a_bin_file_from_the_future() {
+    let archive = ip2location_archive("x.BIN", &bin::db11((99, 1, 1)).build());
+    let server = server_for("DB11LITEBIN", archive_response(archive), 1).await;
+
+    let (fetched, versions) =
+        fetch(&common::ip2location_source("DB11LITEBIN", &server.uri())).await;
+
+    assert_eq!(
+        message(&fetched.unwrap_err()),
+        "Refusing a database that claims to be built in the future, at 4070908800"
+    );
+    assert_eq!(dir_names(versions.path()), vec![".staging"]);
 }

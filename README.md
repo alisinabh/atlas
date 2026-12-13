@@ -61,7 +61,7 @@ default, and the quick start above uses it.
 | Provider | `DB_PROVIDER` | What you need | Variables | Lookup types |
 |---|---|---|---|---|
 | [MaxMind](https://www.maxmind.com) | `maxmind` (the default) | A MaxMind account. GeoLite2 databases are free. | `MAXMIND_ACCOUNT_ID`, `MAXMIND_LICENSE_KEY`, `MAXMIND_DB_VARIANT` | The one that matches the edition, see [API](#api), and `raw` |
-| [IP2Location](https://www.ip2location.com) | `ip2location` | An IP2Location account and its download token. [LITE](https://lite.ip2location.com) packages are free. | `IP2LOCATION_TOKEN`, `IP2LOCATION_DB_CODE` | Packages in MMDB format only: `city` and `country` for `DB11LITEMMDB`, `country` for `DB1LITEMMDB`, `asn` for `DBASNLITEMMDB`. `raw` for any of them. |
+| [IP2Location](https://www.ip2location.com) | `ip2location` | An IP2Location account and its download token. [LITE](https://lite.ip2location.com) packages are free. | `IP2LOCATION_TOKEN`, `IP2LOCATION_DB_CODE` | MMDB packages: `city` and `country` for `DB11LITEMMDB`, `country` for `DB1LITEMMDB`, `asn` for `DBASNLITEMMDB`. BIN packages: `ip2location` for IP2Location packages such as `DB11LITEBIN`, `ip2proxy` for IP2Proxy packages such as `PX11LITEBIN`. `raw` for any package. |
 
 Every variable is described under [Configuration](#configuration).
 
@@ -74,13 +74,21 @@ the service answers beyond the limit has not been seen. Atlas prints the start o
 the service sends in place of an archive. See [Configuration](#configuration) for what the files
 hold.
 
+The run also covered the BIN packages `DB11LITEBIN`, `DB11LITEBINIPV6`, `PX12LITEBIN` and
+`DBASNLITEBIN`. On these four files, Atlas and IP2Location's official Go libraries gave the same
+answer in 96,801,302 lookups: the first and the last address of every range, and random addresses.
+So the package types DB11, DB26, which is the type of the ASN file, and PX12 have met real data,
+and DB1 and PX1 had before. The fields of the other types rest on the tables of those libraries.
+
 ### Database licences
 
 Whoever operates Atlas with a free database has to follow that database's licence.
 
-The IP2Location LITE packages in MMDB format, DB1, DB11 and ASN, are released under Creative
-Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0), which requires attribution. IP2Location asks for
-this sentence for DB1 and DB11, with the name of your product in it:
+The IP2Location LITE packages DB1, DB11 and ASN and the IP2Proxy LITE packages PX1 and PX10 are
+released under Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0). The other LITE packages
+of the two products, for example DB3, DB5 and PX11, are under the IP2Location LITE License
+Agreement. Both require attribution. IP2Location asks for this sentence for an IP2Location package,
+with the name of your product in it:
 
 > [Product Name] uses the IP2Location LITE database for [IP geolocation](https://www.ip2location.com).
 
@@ -88,7 +96,12 @@ For the ASN package:
 
 > [Product Name] uses the IP2Location ASN LITE database for [autonomous system lookup](https://www.ip2location.com).
 
-Both are from the `README_LITE.TXT` of the archives of 1 December 2026. See
+For an IP2Proxy package (a `PX...` code):
+
+> [Product Name] uses the IP2Proxy LITE database for [proxy and VPN detection](https://www.ip2location.com).
+
+Take the exact text from the `README_LITE.TXT` of the archive of your package, or from its page at
+https://lite.ip2location.com, and see
 [IP2Location's terms of use](https://lite.ip2location.com/terms-of-use).
 
 For MaxMind's GeoLite2 databases, see the
@@ -104,7 +117,7 @@ For MaxMind's GeoLite2 databases, see the
 (`MAXMIND_DB_VARIANT`, or `IP2LOCATION_DB_CODE` with `DB_PROVIDER=ip2location`), so the lookup type
 has to match it:
 
-| `lookup_type` | MaxMind database | Free edition ID |
+| `lookup_type` | Database | Free edition ID or package code |
 |---|---|---|
 | `city` | GeoLite2 City, GeoIP2 City | `GeoLite2-City` (the default) |
 | `country` | GeoLite2 Country, GeoIP2 Country; also answered by City databases | `GeoLite2-Country` |
@@ -114,6 +127,8 @@ has to match it:
 | `connection_type` | GeoIP2 Connection Type | |
 | `density_income` | GeoIP2 DensityIncome | |
 | `enterprise` | GeoIP2 Enterprise | |
+| `ip2location` | IP2Location packages in BIN format, see [Configuration](#configuration) | `DB11LITEBIN` |
+| `ip2proxy` | IP2Proxy packages in BIN format, see [Configuration](#configuration) | `PX11LITEBIN` |
 | `raw` | Any database, whatever its record layout | |
 
 Paid GeoIP2 editions use the edition ID shown in your MaxMind account. To serve two databases,
@@ -125,7 +140,8 @@ databases that do not have the record layout of MaxMind's GeoIP2 databases. Byte
 arrays of numbers, and integers are written in full, up to 128 bits, so a client that reads every
 number as a 64-bit float loses digits of the large ones. On a GeoIP2 database, `raw` returns what the
 matching lookup type returns, plus stored fields that the typed result does not know, such as
-`traits.is_anonymous_proxy`.
+`traits.is_anonymous_proxy`. On an IP2Location BIN package, it returns what `ip2location` or
+`ip2proxy` returns.
 
 A response maps every requested address to its record, in the order of the request. This one is
 from `/geoip/lookup/city/8.8.8.8,10.0.0.1`, with the translated `names` cut down to English:
@@ -198,7 +214,8 @@ Ready to use examples:
 - **User:** the container runs as `65534:65534`, and the volume must be writable for it
   (`fsGroup: 65534` on Kubernetes).
 - **Memory:** the whole database is held in memory, and twice while an update is swapped in. Plan
-  for about twice the size of the `.mmdb` file. The demo serves `GeoLite2-City` on a 256 MB machine.
+  for about twice the size of the database file (`.mmdb` or `.bin`). The demo serves
+  `GeoLite2-City` on a 256 MB machine.
 - **No shell in the image.** It is built on [distroless](https://github.com/GoogleContainerTools/distroless),
   so `docker exec ... sh` and health checks that run a command inside the container do not work.
   Use HTTP checks against `/health`.
@@ -261,7 +278,7 @@ Atlas is configured through environment variables only.
 | `MAXMIND_DB_DOWNLOAD_URL` | MaxMind's download URL | Only change it if you download from a mirror. The mirror must name the archive as MaxMind does, `{MAXMIND_DB_VARIANT}_{version}.tar.gz` in the `Content-Disposition` header; an archive of another name is refused. `{VARIANT}` is replaced by `MAXMIND_DB_VARIANT`. Must be `https`; plain `http` is only accepted for `localhost` unless `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` is set. The default is `https://download.maxmind.com/geoip/databases/{VARIANT}/download?suffix=tar.gz`. |
 | `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` | `false` | `true` allows a plain `http` download URL for any host, for example a mirror on your local network. Your MaxMind credentials are then sent unencrypted. |
 | `IP2LOCATION_TOKEN` | | IP2Location download token of your account. Needed whenever a database has to be downloaded. |
-| `IP2LOCATION_DB_CODE` | `DB11LITEMMDB` | The IP2Location package code of the database to serve. It must be a package in MMDB format, so a code that ends in `MMDB`. |
+| `IP2LOCATION_DB_CODE` | `DB11LITEMMDB` | The IP2Location package code of the database to serve. It must be a package in MMDB or in BIN format, so a code that ends in `MMDB`, `BIN` or `BINIPV6`. |
 | `IP2LOCATION_DB_DOWNLOAD_URL` | IP2Location's download URL | Only change it if you download from a mirror. `{TOKEN}` is replaced by `IP2LOCATION_TOKEN` and `{CODE}` by `IP2LOCATION_DB_CODE`. Must be `https`; plain `http` is only accepted for `localhost`. The default is `https://www.ip2location.com/download?token={TOKEN}&file={CODE}`. |
 | `DB_PATH` | `/opt/atlas/db` | Directory the databases are stored in. |
 | `DB_REMOVE_OLD_VERSIONS` | `false` | `true` removes every other `{MAXMIND_DB_VARIANT}_*` directory (`{IP2LOCATION_DB_CODE}_*` for IP2Location) in `DB_PATH` once a database is loaded, at startup and after each update. This keeps leftovers of failed updates from filling the disk. By default only the version that an update has just replaced is removed. |
@@ -300,8 +317,35 @@ not have, such as `DB9LITEMMDB`, with status 404. Atlas then stops with this err
 Bad download response status code: 404 Not Found. The download server does not know the package DB9LITEMMDB, check IP2LOCATION_DB_CODE
 ```
 
-Packages in IP2Location's BIN format, such as `DB11LITEBIN` and the IP2Proxy packages, are not
-supported yet: Atlas does not start with such a code.
+Atlas also serves the packages in IP2Location's own BIN format, such as `DB11LITEBIN`,
+`DB11LITEBINIPV6` and the IP2Proxy package `PX11LITEBIN`. They are answered by the lookup types
+`ip2location` and `ip2proxy`, which return the fields that the package has under IP2Location's names
+(`country_code`, `country_name`, `region_name`, `city_name`, `latitude`, `longitude`, ...), with the
+values as they are stored: a range without data has `-` in its text fields and `0.0` as `latitude`
+and `longitude`, and `elevation` is `null` if no number is stored for it. `ip2proxy` adds
+`is_proxy`, which is `0` for an address that is no proxy, `2` for a data center, a search engine
+robot or an AI crawler, and `1` for any other proxy. A 6to4 or Teredo address is looked up as the
+IPv4 address that it holds, and its result is `null` if that address is not publicly routable. The
+GeoIP2 lookup types such as `city` return `null` for a BIN package. Atlas does not start with the
+code of a CSV package.
+
+These BIN packages were downloaded and looked up in the run of 2026-12-14:
+
+| Package | `IP2LOCATION_DB_CODE` | Lookup types that answer |
+|---|---|---|
+| LITE DB11 | `DB11LITEBIN` | `ip2location`, `raw` |
+| LITE DB11 with IPv6 | `DB11LITEBINIPV6` | `ip2location`, `raw` |
+| IP2Proxy LITE PX12 | `PX12LITEBIN` | `ip2proxy`, `raw` |
+| LITE ASN | `DBASNLITEBIN` | `ip2location`, `raw` |
+
+`DB11LITEBIN` holds IPv4 addresses only: an IPv6 address that is not looked up as an IPv4 address
+has the result `null` there. `PX12LITEBIN` holds IPv4 and IPv6 addresses, and its file had 1.6 GB.
+The LITE proxy data only had the `proxy_type` `PUB`, so `is_proxy` was `0` or `1` and never `2`.
+
+`DBASNLITEBIN` is a file of the package type DB26. It is answered by `ip2location` with every
+field of that type, and only `asn` and `as` hold data: the other text fields are `-`, and
+`latitude`, `longitude` and `elevation` are `0.0`. The `asn` lookup type answers `DBASNLITEMMDB`,
+not this file.
 
 According to [IP2Location's FAQ](https://lite.ip2location.com/faq), the LITE packages are updated on
 the 1st and the 15th of a month. Atlas only learns the version of a package by downloading the whole
@@ -327,7 +371,8 @@ checks at once. A restart always downloads if there is no usable database in `DB
 
 - **Every result is `null`.** The lookup type does not match the database. `asn`, `isp` and the other
   types each need an instance with the matching `MAXMIND_DB_VARIANT`, or with IP2Location the
-  matching `IP2LOCATION_DB_CODE`, see [Providers](#providers).
+  matching `IP2LOCATION_DB_CODE`, see [Providers](#providers). A BIN package answers `ip2location`
+  or `ip2proxy`, not `city`.
 - **The container restarts in a loop on first start.** It has no database and cannot download one.
   Check `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY`, or with IP2Location `IP2LOCATION_TOKEN` and
   `IP2LOCATION_DB_CODE`, and that the volume is writable for user `65534`.

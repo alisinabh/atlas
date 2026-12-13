@@ -402,7 +402,22 @@ fn test_ip2location_rejects_an_invalid_code() {
         );
     }
 
-    for code in ["DB11LITEMMDB", "DB1LITEMMDB", "DB9LITEMMDB", "DB26MMDB"] {
+    for code in [
+        "DB11LITEMMDB",
+        "DB1LITEMMDB",
+        "DB9LITEMMDB",
+        "DB26MMDB",
+        "DB11LITEBIN",
+        "DB11LITEBINIPV6",
+        "DB1LITEBIN",
+        "DBASNLITEBIN",
+        "DBASNLITEBINIPV6",
+        "PX11LITEBIN",
+        "PX12LITEBINIPV6",
+        "DB26BIN",
+        "DB26BINIPV6",
+        "PX12BIN",
+    ] {
         let config = ip2location_config_from(&[("IP2LOCATION_DB_CODE", code)]).unwrap();
 
         assert_eq!(ip2location(&config).code, code);
@@ -422,22 +437,38 @@ fn test_ip2location_code_is_upper_case() {
             "https://www.ip2location.com/download?token=abc&file=DB11LITEMMDB"
         );
     }
+
+    for code in ["px11litebinipv6", "Px11LiteBinIpv6", "PX11LITEBINIPV6"] {
+        let config = ip2location_config_from(&[("IP2LOCATION_DB_CODE", code)]).unwrap();
+        let ip2location = ip2location(&config);
+
+        assert_eq!(ip2location.code, "PX11LITEBINIPV6");
+        assert_eq!(
+            ip2location.download_url("abc"),
+            "https://www.ip2location.com/download?token=abc&file=PX11LITEBINIPV6"
+        );
+    }
 }
 
-/// There is no engine for BIN files yet, and a package that cannot be loaded is not to be
-/// downloaded at every start
+/// There is an engine for MMDB and for BIN files. A package of another format, which is CSV,
+/// cannot be loaded and is not to be downloaded at every start.
 #[test]
-fn test_ip2location_rejects_a_code_that_is_not_an_mmdb_package() {
+fn test_ip2location_rejects_a_code_that_is_not_an_mmdb_or_a_bin_package() {
     for code in [
-        "DB11LITEBIN",
-        "db11litebin",
-        "DB11LITEBINIPV6",
-        "PX11LITEBIN",
         "DBASNLITE",
         "DB11LITE",
+        "db11lite",
         "DB11LITECSV",
+        "DB11LITECSVIPV6",
+        "DB11LITEIPV6",
         "DB26",
+        "DB26IPV6",
+        "PX11LITE",
+        "PX11LITECSV",
         "MMDBDB11LITE",
+        "BINDB11LITE",
+        "DB11LITEBINIPV4",
+        "DB11LITEBINARY",
     ] {
         let err = ip2location_config_from(&[("IP2LOCATION_DB_CODE", code)])
             .err()
@@ -447,7 +478,7 @@ fn test_ip2location_rejects_a_code_that_is_not_an_mmdb_package() {
             err,
             format!(
                 "Invalid IP2LOCATION_DB_CODE value: {code:?}, \
-                 BIN packages are not supported yet, use an MMDB package such as DB11LITEMMDB"
+                 only MMDB and BIN packages can be served, such as DB11LITEMMDB or DB11LITEBIN"
             )
         );
     }

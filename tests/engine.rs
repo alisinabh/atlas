@@ -21,7 +21,7 @@ const DECODER_RECORD: &str = r#"{"array":[1,2,3],"boolean":true,"bytes":[0,0,0,4
 const LOW_IP: &str = "1.0.0.1";
 const HIGH_IP: &str = "200.0.0.1";
 
-const LOOKUP_TYPES: [(&str, LookupType); 9] = [
+const LOOKUP_TYPES: [(&str, LookupType); 11] = [
     ("anonymous_ip", LookupType::AnonymousIp),
     ("asn", LookupType::Asn),
     ("city", LookupType::City),
@@ -29,6 +29,8 @@ const LOOKUP_TYPES: [(&str, LookupType); 9] = [
     ("country", LookupType::Country),
     ("density_income", LookupType::DensityIncome),
     ("enterprise", LookupType::Enterprise),
+    ("ip2location", LookupType::Ip2Location),
+    ("ip2proxy", LookupType::Ip2Proxy),
     ("isp", LookupType::Isp),
     ("raw", LookupType::Raw),
 ];
@@ -86,7 +88,19 @@ fn test_lookup_type_from_str() {
         assert_eq!(name.parse(), Ok(lookup_type), "{name}");
     }
 
-    for name in ["", "City", "city ", "cities", "Raw", "raw "] {
+    for name in [
+        "",
+        "City",
+        "city ",
+        "cities",
+        "Raw",
+        "raw ",
+        "IP2Location",
+        "ip2location ",
+        "ip2",
+        "ip2proxies",
+        "bin",
+    ] {
         assert!(name.parse::<LookupType>().is_err(), "{name:?}");
     }
 
@@ -113,7 +127,14 @@ fn test_open_fails_without_a_usable_file() {
 fn test_open_rejects_an_unknown_extension() {
     let dir = tempfile::TempDir::new().unwrap();
 
-    for name in ["city.bin", "city.mmdb.gz", "city", ".mmdb"] {
+    for name in [
+        "city.csv",
+        "city.mmdb.gz",
+        "city",
+        ".mmdb",
+        ".bin",
+        "city.bin.zip",
+    ] {
         let path = dir.path().join(name);
         std::fs::write(&path, common::city_mmdb()).unwrap();
 
@@ -121,12 +142,23 @@ fn test_open_rejects_an_unknown_extension() {
 
         assert!(err.contains("Unsupported database file"), "{err}");
         assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(
+            err.ends_with("its extension is neither .mmdb nor .bin"),
+            "{err}"
+        );
     }
 
     // Not even read
-    let missing = dir.path().join("missing.bin");
+    let missing = dir.path().join("missing.csv");
     let err = Engine::open(&missing).unwrap_err().to_string();
     assert!(err.contains("Unsupported database file"), "{err}");
+
+    // A BIN file has an engine of its own, which does not read an MMDB file
+    let path = dir.path().join("city.bin");
+    std::fs::write(&path, common::city_mmdb()).unwrap();
+    let err = Engine::open(&path).unwrap_err().to_string();
+
+    assert!(err.starts_with("Invalid IP2Location BIN file: "), "{err}");
 }
 
 #[test]
