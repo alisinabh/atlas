@@ -154,8 +154,7 @@ async fn test_init_removes_older_versions_when_enabled() {
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
 }
 
-/// Loading a database and updating it leave alone what is not one of its version directories, as
-/// long as the downloaded archive is named after the database
+/// Whatever the lifecycle does, it leaves alone what is not a version directory of its database
 #[tokio::test]
 async fn test_lifecycle_leaves_other_entries_untouched() {
     for remove_old_versions in [false, true] {
@@ -372,6 +371,140 @@ async fn test_init_fails_when_the_archive_lacks_the_database_file() {
         "{err}"
     );
     assert!(dir_names(dir.path()).is_empty());
+}
+
+/// An archive that is not named after the database is not installed. While a broken database is
+/// replaced, it would take the place of a directory of its name.
+#[tokio::test]
+async fn test_init_rejects_an_archive_named_like_an_unrelated_dir() {
+    let dir = TempDir::new().unwrap();
+    let broken = dir.path().join("GeoIP2-City-Test_1");
+    std::fs::create_dir(&broken).unwrap();
+    std::fs::write(broken.join(CITY_FILE), b"garbage").unwrap();
+    let unrelated = dir.path().join("unrelated");
+    std::fs::create_dir(&unrelated).unwrap();
+    std::fs::write(unrelated.join("data"), b"old").unwrap();
+    let server = server_with(
+        common::archive_response(
+            "unrelated",
+            make_archive("unrelated", CITY_VARIANT, &city_mmdb()),
+        ),
+        1,
+    )
+    .await;
+
+    let err = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap_err();
+
+    assert!(
+        err.to_string().ends_with(
+            "Fetching a replacement failed too: Invalid version directory \"unrelated\""
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        dir_names(dir.path()),
+        vec!["GeoIP2-City-Test_1", "unrelated"]
+    );
+    assert_eq!(dir_names(&unrelated), vec!["data"]);
+    assert_eq!(std::fs::read(unrelated.join("data")).unwrap(), b"old");
+    assert_eq!(dir_names(&broken), vec![CITY_FILE]);
+    assert_eq!(std::fs::read(broken.join(CITY_FILE)).unwrap(), b"garbage");
+}
+
+/// The name of the archive is the version, a mirror that leaves it out cannot be used
+#[tokio::test]
+async fn test_init_rejects_an_undated_archive() {
+    for archive_name in [CITY_VARIANT, "GeoIP2-City-Test_", "GeoIP2-City-Test-2"] {
+        let dir = TempDir::new().unwrap();
+        let server = server_with(
+            common::archive_response(
+                archive_name,
+                make_archive(archive_name, CITY_VARIANT, &city_mmdb()),
+            ),
+            1,
+        )
+        .await;
+
+        let err = Database::init(source(&server), path_str(&dir), false)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            format!("Invalid version directory {archive_name:?}")
+        );
+        assert!(dir_names(dir.path()).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn test_update_rejects_an_archive_of_another_database() {
+    const OTHER_DIR: &str = "GeoIP2-Country-Test_2";
+
+    let dir = temp_db_dir(CITY_VARIANT);
+    let server = server_with(
+        common::archive_response(
+            OTHER_DIR,
+            make_archive(OTHER_DIR, CITY_VARIANT, &city_mmdb()),
+        ),
+        2,
+    )
+    .await;
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+
+    for _ in 0..2 {
+        let err = db.update_db(0).await.unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            format!("Invalid version directory {OTHER_DIR:?}")
+        );
+    }
+
+    assert_eq!(
+        db.current().base_path,
+        dir.path().join("GeoIP2-City-Test_1")
+    );
+    assert_eq!(dir_names(dir.path()), vec!["GeoIP2-City-Test_1"]);
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+}
+
+/// The directory of the active version was removed by hand, so the update fetches that version
+/// again. It must not be removed as the stale one.
+#[tokio::test]
+async fn test_update_keeps_the_version_it_installed_again() {
+    const ACTIVE_DIR: &str = "GeoIP2-City-Test_1";
+
+    for remove_old_versions in [false, true] {
+        let dir = temp_db_dir(CITY_VARIANT);
+        let server = server_with(
+            common::archive_response(
+                ACTIVE_DIR,
+                make_archive(ACTIVE_DIR, CITY_VARIANT, &city_mmdb()),
+            ),
+            1,
+        )
+        .await;
+        let db = Database::init(source(&server), path_str(&dir), remove_old_versions)
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir.path().join(ACTIVE_DIR)).unwrap();
+
+        db.update_db(0).await.unwrap();
+
+        assert_eq!(db.current().base_path, dir.path().join(ACTIVE_DIR));
+        assert_eq!(
+            dir_names(dir.path()),
+            vec![ACTIVE_DIR],
+            "{remove_old_versions}"
+        );
+        assert_eq!(dir_names(&dir.path().join(ACTIVE_DIR)), vec![CITY_FILE]);
+        assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+    }
 }
 
 /// Without a database to serve, a latest version that is said to be installed is an error. It

@@ -10,6 +10,10 @@ use std::net::IpAddr;
 
 const MAX_IP_ADDRESSES: usize = 50;
 
+/// What the body reserves per address: a GeoLite2-City record with its key. A smaller record
+/// only leaves address space unused.
+const BODY_BYTES_PER_ADDRESS: usize = 1536;
+
 /// Settings of the lookup endpoint, must be registered as app data
 #[derive(Debug, Clone, Copy)]
 pub struct LookupSettings {
@@ -145,8 +149,8 @@ async fn handle(
 ///
 /// Written by hand, so the engine can write its records straight into the body.
 pub fn response_body(engine: &Engine, lookup_type: LookupType, ip_addresses: &[IpAddr]) -> Vec<u8> {
-    // The capacity that `serde_json::to_vec` starts with
-    let mut body = Vec::with_capacity(128);
+    // Sized up front, so the body does not grow by doubling while the records are written
+    let mut body = Vec::with_capacity(128 + BODY_BYTES_PER_ADDRESS * ip_addresses.len());
 
     body.extend_from_slice(b"{\"results\":");
     engine.write_results(lookup_type, ip_addresses, &mut body);

@@ -151,7 +151,7 @@ impl Database {
         broken_db: Option<&Path>,
     ) -> Result<Option<LoadedDatabase>, BoxError> {
         // The source chose this name, and what it is joined onto gets renamed and removed
-        if !is_version_dir_name(&fetched.version_dir) {
+        if !is_version_dir_name(&fetched.version_dir, source.name()) {
             return Err(format!("Invalid version directory {:?}", fetched.version_dir).into());
         }
 
@@ -274,10 +274,11 @@ impl UpdatableDB for Database {
         let latest_db_path = latest_db.base_path.clone();
         self.db.store(Arc::new(latest_db));
 
-        // Lookups in flight keep the stale database in memory, its files are no longer needed
+        // Lookups in flight keep the stale database in memory, its files are no longer needed.
+        // If its directory was gone, the same version may have been installed again: it stays.
         if self.remove_old_versions {
             Self::remove_other_versions(self.name(), &self.base_path, &latest_db_path).await;
-        } else {
+        } else if stale_db.base_path != latest_db_path {
             println!(
                 "Removing stale database at {}",
                 stale_db.base_path.display()
@@ -318,15 +319,19 @@ impl LoadedDatabase {
     }
 }
 
-/// Whether `name` is one plain directory name, so a path it is joined onto stays its parent
-fn is_version_dir_name(name: &str) -> bool {
+/// Whether `name` is a version directory of the database `db_name`: `{db_name}_{version}` as one
+/// plain directory name, so a path it is joined onto stays its parent
+fn is_version_dir_name(name: &str, db_name: &str) -> bool {
     let mut components = Path::new(name).components();
+    let is_plain_name = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(component)), None) if component == name
+    );
+    let version = name
+        .strip_prefix(db_name)
+        .and_then(|rest| rest.strip_prefix('_'));
 
-    name != STAGING_DIR
-        && matches!(
-            (components.next(), components.next()),
-            (Some(Component::Normal(component)), None) if component == name
-        )
+    is_plain_name && version.is_some_and(|version| !version.is_empty())
 }
 
 fn current_time_unix() -> u64 {
@@ -359,9 +364,13 @@ mod tests {
     /// `root/db` as it is when a source has fetched `{STAGED_DIR}/{staged_file}`, next to things
     /// that must survive whatever the source answers. Returns `root/db` and its staging directory.
     fn fetched_into(root: &Path, staged_file: &str) -> (PathBuf, PathBuf) {
+        fetched_as(root, STAGED_DIR, staged_file)
+    }
+
+    fn fetched_as(root: &Path, staged_dir: &str, staged_file: &str) -> (PathBuf, PathBuf) {
         let base_path = root.join("db");
         let staging_path = base_path.join(STAGING_DIR);
-        let staged_dir = staging_path.join(STAGED_DIR);
+        let staged_dir = staging_path.join(staged_dir);
         let mmdb = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests-data")
             .join(format!("{VARIANT}_1"))
@@ -409,26 +418,41 @@ mod tests {
 
     #[test]
     fn test_is_version_dir_name() {
-        for name in ["GeoLite2-City_20240430", "lost+found", "a.b", "a.", "..a"] {
-            assert!(is_version_dir_name(name), "{name:?}");
+        for (name, db_name) in [
+            ("GeoLite2-City_20240430", "GeoLite2-City"),
+            ("GeoLite2-City_1", "GeoLite2-City"),
+            ("GeoLite2-City__", "GeoLite2-City"),
+            ("a.b_1.", "a.b"),
+            ("_1", ""),
+        ] {
+            assert!(is_version_dir_name(name, db_name), "{name:?}");
         }
 
+        // Not one plain directory name, whatever the database is called
         for name in [
-            "",
-            ".",
-            "..",
-            "/",
-            "/abs",
-            "a/b",
-            "a/",
-            "a/.",
-            "a/..",
-            "./a",
-            "../a",
-            "../..",
-            STAGING_DIR,
+            "", ".", "..", "/", "/abs", "a/b", "a/", "a/.", "a/..", "./a", "../a", "../..", "a_/b",
+            "a_/..", "a_1/",
         ] {
-            assert!(!is_version_dir_name(name), "{name:?}");
+            for db_name in ["a", "", ".", "..", "/", "a/b", "../a"] {
+                assert!(!is_version_dir_name(name, db_name), "{name:?} {db_name:?}");
+            }
+        }
+
+        // Not a version of the database
+        for name in [
+            "unrelated",
+            "lost+found",
+            STAGING_DIR,
+            "GeoLite2-City",
+            "GeoLite2-City_",
+            "GeoLite2-City-20240430",
+            "GeoLite2-City-Extra_20240430",
+            "GeoLite2-Country_20240430",
+            "geolite2-city_20240430",
+            "_GeoLite2-City_20240430",
+            "20240430",
+        ] {
+            assert!(!is_version_dir_name(name, "GeoLite2-City"), "{name:?}");
         }
     }
 
@@ -445,7 +469,20 @@ mod tests {
             let absolute = root.path().join("abs").display().to_string();
             let before = tree(root.path());
 
-            for version_dir in ["", ".", "..", "../unrelated", "sub/dir", &absolute] {
+            let escaping = format!("{VARIANT}_/../unrelated");
+
+            for version_dir in [
+                "",
+                ".",
+                "..",
+                "../unrelated",
+                "sub/dir",
+                &absolute,
+                &escaping,
+                VARIANT,
+                "GeoIP2-City-Test_",
+                "GeoIP2-City-Test-Extra_2",
+            ] {
                 let fetched = Fetched {
                     version_dir: version_dir.to_string(),
                     db_file: source.db_file(&staging_path.join(version_dir)),
@@ -467,6 +504,38 @@ mod tests {
                 );
                 assert_eq!(tree(root.path()), before, "{version_dir:?}");
             }
+        }
+    }
+
+    /// A database under the name of someone else's directory is not installed over it, which it
+    /// would be while a broken database is replaced
+    #[tokio::test]
+    async fn test_install_rejects_a_version_dir_of_another_name() {
+        let source = source();
+
+        for replace_broken_db in [false, true] {
+            let root = TempDir::new().unwrap();
+            let (base_path, staging_path) =
+                fetched_as(root.path(), "unrelated", &format!("{VARIANT}.mmdb"));
+            let broken_db = replace_broken_db.then(|| broken_db(&base_path));
+            let before = tree(root.path());
+            let fetched = Fetched {
+                version_dir: "unrelated".to_string(),
+                db_file: source.db_file(&staging_path.join("unrelated")),
+            };
+
+            let err = Database::install(
+                &source,
+                &base_path,
+                &staging_path,
+                fetched,
+                broken_db.as_deref(),
+            )
+            .await
+            .unwrap_err();
+
+            assert_eq!(err.to_string(), "Invalid version directory \"unrelated\"");
+            assert_eq!(tree(root.path()), before);
         }
     }
 
