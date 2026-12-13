@@ -61,6 +61,37 @@ fn test_open_fails_without_a_usable_file() {
     assert!(Engine::open(&path).is_err());
 }
 
+/// The extension decides which engine reads a file, so a valid database under another name is
+/// refused too
+#[test]
+fn test_open_rejects_an_unknown_extension() {
+    let dir = tempfile::TempDir::new().unwrap();
+
+    for name in ["city.bin", "city.mmdb.gz", "city", ".mmdb"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, common::city_mmdb()).unwrap();
+
+        let err = Engine::open(&path).unwrap_err().to_string();
+
+        assert!(err.contains("Unsupported database file"), "{err}");
+        assert!(err.contains(&path.display().to_string()), "{err}");
+    }
+
+    // Not even read
+    let missing = dir.path().join("missing.bin");
+    let err = Engine::open(&missing).unwrap_err().to_string();
+    assert!(err.contains("Unsupported database file"), "{err}");
+}
+
+#[test]
+fn test_open_ignores_the_case_of_the_extension() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("city.MMDB");
+    std::fs::write(&path, common::city_mmdb()).unwrap();
+
+    assert!(Engine::open(&path).unwrap().build_epoch() > 0);
+}
+
 #[test]
 fn test_build_epoch() {
     assert!(city_engine().build_epoch() > 0);

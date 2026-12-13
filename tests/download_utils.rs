@@ -10,11 +10,13 @@ use wiremock::matchers::{basic_auth, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DIR_NAME: &str = "GeoIP2-City-Test_2";
+const ALLOW_HTTP_VAR: &str = "MAXMIND_DB_DOWNLOAD_ALLOW_HTTP";
 
 async fn download(server: &MockServer, dir: &TempDir) -> Result<String, atlas_rs::BoxError> {
     download_with_basic_auth(
         &format!("{}/db", server.uri()),
         false,
+        ALLOW_HTTP_VAR,
         dir.path(),
         Some(dir.path()),
         ACCOUNT_ID,
@@ -57,25 +59,37 @@ fn test_sanitize_archive_filename() {
 
 #[test]
 fn test_validate_download_url() {
-    assert!(validate_download_url("https://download.maxmind.com/x", false).is_ok());
-    assert!(validate_download_url("http://localhost:1234/x", false).is_ok());
-    assert!(validate_download_url("http://127.0.0.1:1234/x", false).is_ok());
-    assert!(validate_download_url("http://[::1]:1234/x", false).is_ok());
+    assert!(validate_download_url("https://download.maxmind.com/x", false, ALLOW_HTTP_VAR).is_ok());
+    assert!(validate_download_url("http://localhost:1234/x", false, ALLOW_HTTP_VAR).is_ok());
+    assert!(validate_download_url("http://127.0.0.1:1234/x", false, ALLOW_HTTP_VAR).is_ok());
+    assert!(validate_download_url("http://[::1]:1234/x", false, ALLOW_HTTP_VAR).is_ok());
 
-    assert!(validate_download_url("http://download.maxmind.com/x", false).is_err());
-    assert!(validate_download_url("http://localhost.evil.com/x", false).is_err());
-    assert!(validate_download_url("ftp://download.maxmind.com/x", false).is_err());
-    assert!(validate_download_url("nonsense", false).is_err());
+    assert!(validate_download_url("http://download.maxmind.com/x", false, ALLOW_HTTP_VAR).is_err());
+    assert!(validate_download_url("http://localhost.evil.com/x", false, ALLOW_HTTP_VAR).is_err());
+    assert!(validate_download_url("ftp://download.maxmind.com/x", false, ALLOW_HTTP_VAR).is_err());
+    assert!(validate_download_url("nonsense", false, ALLOW_HTTP_VAR).is_err());
+}
+
+#[test]
+fn test_validate_download_url_names_the_given_variable() {
+    for var in [ALLOW_HTTP_VAR, "OTHER_ALLOW_HTTP"] {
+        let err = validate_download_url("http://download.maxmind.com/x", false, var).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            format!("insecure URL scheme \"http\", use https or set {var}=true")
+        );
+    }
 }
 
 #[test]
 fn test_validate_download_url_allow_http() {
-    assert!(validate_download_url("http://mirror.internal:8080/x", true).is_ok());
-    assert!(validate_download_url("https://download.maxmind.com/x", true).is_ok());
+    assert!(validate_download_url("http://mirror.internal:8080/x", true, ALLOW_HTTP_VAR).is_ok());
+    assert!(validate_download_url("https://download.maxmind.com/x", true, ALLOW_HTTP_VAR).is_ok());
 
     // Only plain http is unlocked, not other schemes
-    assert!(validate_download_url("ftp://mirror.internal/x", true).is_err());
-    assert!(validate_download_url("nonsense", true).is_err());
+    assert!(validate_download_url("ftp://mirror.internal/x", true, ALLOW_HTTP_VAR).is_err());
+    assert!(validate_download_url("nonsense", true, ALLOW_HTTP_VAR).is_err());
 }
 
 #[tokio::test]
@@ -156,6 +170,7 @@ async fn test_download_rejects_path_traversal() {
     let result = download_with_basic_auth(
         &format!("{}/db", server.uri()),
         false,
+        ALLOW_HTTP_VAR,
         &dir,
         Some(&dir),
         "a",
@@ -174,6 +189,7 @@ async fn test_download_rejects_insecure_url() {
     let result = download_with_basic_auth(
         "http://download.example.com/db",
         false,
+        ALLOW_HTTP_VAR,
         dir.path(),
         Some(dir.path()),
         "a",
@@ -209,6 +225,7 @@ async fn test_download_without_extracted_dir_ignores_existing() {
     let filename = download_with_basic_auth(
         &format!("{}/db", server.uri()),
         false,
+        ALLOW_HTTP_VAR,
         dir.path(),
         None,
         ACCOUNT_ID,

@@ -1,6 +1,6 @@
 use super::bad_request;
+use crate::database::Database;
 use crate::engine::{Engine, LookupType};
-use crate::maxmind_db::MaxmindDB;
 use crate::models::LookupResponseModel;
 
 use actix_web::http::header::{CacheControl, CacheDirective, ContentType};
@@ -93,7 +93,7 @@ pub struct LookupSettings {
 )]
 #[get("/geoip/lookup/{lookup_type}/{ip_addresses}")]
 async fn handle(
-    data: web::Data<MaxmindDB>,
+    data: web::Data<Database>,
     settings: web::Data<LookupSettings>,
     path: web::Path<(String, String)>,
 ) -> impl Responder {

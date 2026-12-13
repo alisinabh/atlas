@@ -4,8 +4,7 @@ use actix_http::body::MessageBody;
 use actix_web::dev::{Service, ServiceResponse};
 use actix_web::http::{StatusCode, header};
 use actix_web::{App, test, web::Data};
-use atlas_rs::config::DownloadConfig;
-use atlas_rs::maxmind_db::MaxmindDB;
+use atlas_rs::database::Database;
 use atlas_rs::services::lookup::LookupSettings;
 use serde_json::Value;
 
@@ -13,7 +12,7 @@ const DEFAULT_CACHE_MAX_AGE: u32 = 3600;
 
 struct SetupResult<T> {
     service: T,
-    app_data: Data<MaxmindDB>,
+    app_data: Data<Database>,
 }
 
 async fn setup_with(
@@ -26,7 +25,8 @@ async fn setup_with(
         Response = ServiceResponse<impl MessageBody>,
     >,
 > {
-    let app_data = atlas_rs::init_db("tests-data/", variant, DownloadConfig::default(), false)
+    let source = common::source_without_credentials(variant);
+    let app_data = atlas_rs::init_db("tests-data/", source, false)
         .await
         .unwrap();
     let service = test::init_service(

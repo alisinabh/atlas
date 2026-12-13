@@ -5,6 +5,8 @@ pub use mmdb::MmdbEngine;
 use crate::{BoxError, network_utils::SpecialIPCheck};
 use std::{error::Error, fmt, io::Write, net::IpAddr, path::Path, str::FromStr};
 
+pub(crate) const MMDB_EXT: &str = "mmdb";
+
 /// The `lookup_type` of a lookup request
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LookupType {
@@ -56,9 +58,20 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// Reads the whole file into memory, call it on a blocking thread
+    /// Reads the whole file into memory, call it on a blocking thread.
+    ///
+    /// The extension of the file decides which engine reads it.
     pub fn open(path: &Path) -> Result<Self, BoxError> {
-        Ok(Self::Mmdb(MmdbEngine::open(path)?))
+        match path.extension() {
+            Some(ext) if ext.eq_ignore_ascii_case(MMDB_EXT) => {
+                Ok(Self::Mmdb(MmdbEngine::open(path)?))
+            }
+            _ => Err(format!(
+                "Unsupported database file {}: its extension is not .{MMDB_EXT}",
+                path.display()
+            )
+            .into()),
+        }
     }
 
     pub fn build_epoch(&self) -> u64 {

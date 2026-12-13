@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
-use atlas_rs::config::DownloadConfig;
+use atlas_rs::config::MaxmindConfig;
+use atlas_rs::source::{MaxmindSource, Source};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use std::path::{Path, PathBuf};
@@ -62,13 +63,27 @@ pub fn city_mmdb() -> Vec<u8> {
     .unwrap()
 }
 
-pub fn download_config(server_uri: &str) -> DownloadConfig {
-    DownloadConfig {
+pub fn maxmind_config(variant: &str, server_uri: &str) -> MaxmindConfig {
+    MaxmindConfig {
+        variant: variant.to_string(),
         url_template: format!("{server_uri}/geoip/databases/{{VARIANT}}/download"),
         allow_http: false,
         account_id: Some(ACCOUNT_ID.to_string()),
         license_key: Some(LICENSE_KEY.to_string()),
     }
+}
+
+/// The MaxMind source of `variant` that downloads from `server_uri`
+pub fn source(variant: &str, server_uri: &str) -> Source {
+    Source::Maxmind(MaxmindSource::new(maxmind_config(variant, server_uri)))
+}
+
+/// The MaxMind source of `variant` without credentials, so it cannot download anything
+pub fn source_without_credentials(variant: &str) -> Source {
+    Source::Maxmind(MaxmindSource::new(MaxmindConfig {
+        variant: variant.to_string(),
+        ..MaxmindConfig::default()
+    }))
 }
 
 pub fn archive_response(dir_name: &str, body: Vec<u8>) -> wiremock::ResponseTemplate {

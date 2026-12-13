@@ -1,4 +1,4 @@
-use crate::BoxError;
+use crate::{BoxError, engine::MMDB_EXT};
 use core::fmt;
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
@@ -10,7 +10,6 @@ use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 
 pub const ARCHIVE_EXT: &str = ".tar.gz";
-const MMDB_EXT: &str = "mmdb";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -29,7 +28,12 @@ impl std::error::Error for AlreadyDownloaded {}
 /// Only allows https, or http to loopback hosts, so credentials are never sent in clear text.
 ///
 /// `allow_http` lifts that restriction for any host (e.g. a mirror on a trusted network).
-pub fn validate_download_url(url: &str, allow_http: bool) -> Result<reqwest::Url, BoxError> {
+/// `allow_http_var` is the variable that sets it, the error names it.
+pub fn validate_download_url(
+    url: &str,
+    allow_http: bool,
+    allow_http_var: &str,
+) -> Result<reqwest::Url, BoxError> {
     let url = reqwest::Url::parse(url)?;
 
     let is_loopback = match url.host_str() {
@@ -45,10 +49,10 @@ pub fn validate_download_url(url: &str, allow_http: bool) -> Result<reqwest::Url
     match url.scheme() {
         "https" => Ok(url),
         "http" if is_loopback || allow_http => Ok(url),
-        "http" => Err(
-            "insecure URL scheme \"http\", use https or set MAXMIND_DB_DOWNLOAD_ALLOW_HTTP=true"
-                .into(),
-        ),
+        "http" => Err(format!(
+            "insecure URL scheme \"http\", use https or set {allow_http_var}=true"
+        )
+        .into()),
         scheme => Err(format!("unsupported URL scheme {scheme:?}, use https").into()),
     }
 }
@@ -75,16 +79,17 @@ pub fn sanitize_archive_filename(filename: &str) -> Result<String, BoxError> {
 /// If `extracted_dir` is given and already contains the extracted archive, nothing is downloaded
 /// and `AlreadyDownloaded` is returned.
 ///
-/// The URL must pass `validate_download_url` with `allow_http`.
+/// The URL must pass `validate_download_url` with `allow_http` and `allow_http_var`.
 pub async fn download_with_basic_auth(
     url: &str,
     allow_http: bool,
+    allow_http_var: &str,
     download_dir: &Path,
     extracted_dir: Option<&Path>,
     username: &str,
     password: Option<&str>,
 ) -> Result<String, BoxError> {
-    let url = validate_download_url(url, allow_http)?;
+    let url = validate_download_url(url, allow_http, allow_http_var)?;
 
     let response = reqwest::Client::builder()
         // An https download must not be redirected to plain http
