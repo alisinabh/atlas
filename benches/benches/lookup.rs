@@ -6,9 +6,10 @@
 //! worth comparing.
 
 use atlas_rs::config::DownloadConfig;
+use atlas_rs::engine::LookupType;
 use atlas_rs::maxmind_db::MaxmindDB;
-use atlas_rs::models::{LookupResponseModel, LookupResult};
 use atlas_rs::network_utils::SpecialIPCheck;
+use atlas_rs::services;
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::env;
 use std::hint::black_box;
@@ -18,19 +19,11 @@ use std::path::Path;
 const LOOKUP_TYPES: [&str; 1] = ["city"];
 
 /// Builds the response body the way `services::lookup::handle` does
-fn response_body(db: &MaxmindDB, lookup_type: &str, ips: &[IpAddr]) -> String {
+fn response_body(db: &MaxmindDB, lookup_type: &str, ips: &[IpAddr]) -> Vec<u8> {
+    let lookup_type: LookupType = lookup_type.parse().unwrap();
     let db = db.current();
 
-    let results = match lookup_type {
-        "city" => LookupResult::City(db.lookup(ips)),
-        _ => unimplemented!("{lookup_type} lookups are not benchmarked"),
-    };
-
-    serde_json::to_string(&LookupResponseModel {
-        results,
-        database_build_epoch: db.build_epoch(),
-    })
-    .unwrap()
+    services::lookup::response_body(&db.engine, lookup_type, ips)
 }
 
 fn load_db() -> MaxmindDB {
@@ -94,7 +87,7 @@ fn lookup(c: &mut Criterion) {
 
         for (name, ips) in &cases {
             let body: serde_json::Value =
-                serde_json::from_str(&response_body(&db, lookup_type, ips)).unwrap();
+                serde_json::from_slice(&response_body(&db, lookup_type, ips)).unwrap();
             let found = body["results"]
                 .as_object()
                 .unwrap()

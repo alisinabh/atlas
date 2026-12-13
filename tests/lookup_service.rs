@@ -180,6 +180,44 @@ async fn test_duplicate_ips_are_merged() {
 }
 
 #[actix_web::test]
+async fn test_results_follow_request_order() {
+    let setup = setup().await;
+    let ips = [
+        "214.78.120.2",
+        "10.0.0.1",
+        "2001:218::1",
+        "1.1.1.1",
+        "::ffff:214.78.120.1",
+        "89.160.20.112",
+        "214.78.120.1",
+        "4.2.2.4",
+    ];
+    let req = test::TestRequest::get()
+        .uri(&format!("/geoip/lookup/city/{}", ips.join(",")))
+        .to_request();
+    let resp = test::call_service(&setup.service, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
+
+    // The parsed JSON does not keep the order of the keys
+    let body = test::read_body(resp).await;
+    let body = std::str::from_utf8(&body).unwrap();
+    let positions: Vec<usize> = ips
+        .iter()
+        .map(|ip| body.find(&format!("\"{ip}\":")).unwrap())
+        .collect();
+
+    assert!(positions.is_sorted(), "{positions:?}: {body}");
+    assert!(
+        body.starts_with("{\"results\":{\"214.78.120.2\":{"),
+        "{body}"
+    );
+}
+
+#[actix_web::test]
 async fn test_non_existing_ip() {
     let setup = setup().await;
     let (status, resp) = lookup(&setup.service, "/geoip/lookup/city/1.1.1.1").await;
@@ -280,6 +318,11 @@ async fn test_trailing_comma_is_invalid() {
 #[actix_web::test]
 async fn test_invalid_lookup_type() {
     assert_error_code("/geoip/lookup/nope/214.78.120.1", "INVALID_LOOKUP_TYPE").await;
+}
+
+#[actix_web::test]
+async fn test_invalid_ip_is_reported_before_invalid_lookup_type() {
+    assert_error_code("/geoip/lookup/nope/nope", "INVALID_IP").await;
 }
 
 #[actix_web::test]

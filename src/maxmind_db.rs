@@ -3,15 +3,10 @@ use crate::{
     config::DownloadConfig,
     db_refresher::UpdatableDB,
     download_utils::{ARCHIVE_EXT, AlreadyDownloaded, download_with_basic_auth, extract_db},
-    network_utils::SpecialIPCheck,
+    engine::Engine,
 };
 use arc_swap::ArcSwap;
-use maxminddb::{MaxMindDbError, Reader};
-use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
-    io,
-    net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -31,7 +26,7 @@ pub struct MaxmindDB {
 
 #[derive(Debug)]
 pub struct MaxmindDBInner {
-    pub reader: Reader<Vec<u8>>,
+    pub engine: Engine,
     pub filename: String,
     pub base_path: PathBuf,
 }
@@ -281,15 +276,15 @@ impl UpdatableDB for MaxmindDB {
 }
 
 impl MaxmindDBInner {
-    fn load(base_path: &Path, variant: &str) -> Result<Self, MaxMindDbError> {
+    fn load(base_path: &Path, variant: &str) -> Result<Self, BoxError> {
         let mut path = base_path.join(variant);
         path.set_extension(MAXMIND_EXT);
 
         println!("Loading database from {}", path.display());
-        let reader = Reader::open_readfile(&path)?;
+        let engine = Engine::open(&path)?;
 
         Ok(Self {
-            reader,
+            engine,
             filename: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -302,67 +297,12 @@ impl MaxmindDBInner {
     async fn load_async(base_path: PathBuf, variant: &str) -> Result<Self, BoxError> {
         let variant = variant.to_string();
 
-        Ok(tokio::task::spawn_blocking(move || Self::load(&base_path, &variant)).await??)
-    }
-
-    /// Special addresses (private, loopback, ...) are never looked up and are returned as `None`,
-    /// just like records without any data for the requested type (e.g. an `isp` lookup on a City
-    /// database)
-    pub fn lookup<'de, T>(&'de self, ip_addresses: &[IpAddr]) -> HashMap<IpAddr, Option<T>>
-    where
-        T: Deserialize<'de> + Serialize,
-    {
-        ip_addresses
-            .iter()
-            .map(|&ip| {
-                if ip.is_special_ip() {
-                    return (ip, None);
-                }
-
-                let result = self
-                    .reader
-                    .lookup(ip)
-                    .and_then(|lookup_result| lookup_result.decode())
-                    .ok()
-                    .flatten()
-                    .filter(|record| !is_empty_record(record));
-
-                (ip, result)
-            })
-            .collect()
+        tokio::task::spawn_blocking(move || Self::load(&base_path, &variant)).await?
     }
 
     pub fn build_epoch(&self) -> u64 {
-        self.reader.metadata().build_epoch
+        self.engine.build_epoch()
     }
-}
-
-/// Whether the record serializes to `{}`, which is what a record of another type decodes to.
-///
-/// Serialization is aborted as soon as a first field shows up, so this costs next to nothing.
-fn is_empty_record<T: Serialize>(record: &T) -> bool {
-    const EMPTY: &[u8] = b"{}";
-
-    struct EmptyObjectOnly(usize);
-
-    impl io::Write for EmptyObjectOnly {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if !EMPTY[self.0..].starts_with(buf) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-
-            self.0 += buf.len();
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut writer = EmptyObjectOnly(0);
-
-    serde_json::to_writer(&mut writer, record).is_ok() && writer.0 == EMPTY.len()
 }
 
 fn current_time_unix() -> u64 {

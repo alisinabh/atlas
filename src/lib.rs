@@ -2,6 +2,7 @@ pub mod api_docs;
 pub mod config;
 pub mod db_refresher;
 pub mod download_utils;
+pub mod engine;
 pub mod maxmind_db;
 pub mod models;
 pub mod network_utils;

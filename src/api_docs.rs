@@ -44,7 +44,7 @@ impl utoipa::ToSchema for HealthCheckModel {
     }
 }
 
-impl PartialSchema for LookupResult<'_> {
+impl PartialSchema for LookupResult {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         utoipa::openapi::ObjectBuilder::new()
             .additional_properties(Some(AdditionalProperties::RefOr(
@@ -54,13 +54,13 @@ impl PartialSchema for LookupResult<'_> {
     }
 }
 
-impl utoipa::ToSchema for LookupResult<'_> {
+impl utoipa::ToSchema for LookupResult {
     fn name() -> Cow<'static, str> {
         Cow::Borrowed("LookupResult")
     }
 }
 
-impl LookupResult<'_> {
+impl LookupResult {
     fn localized_string() -> ObjectBuilder {
         ObjectBuilder::new()
             .schema_type(Type::Object)

@@ -1,9 +1,11 @@
 use super::bad_request;
+use crate::engine::{Engine, LookupType};
 use crate::maxmind_db::MaxmindDB;
-use crate::models::{LookupResponseModel, LookupResult};
+use crate::models::LookupResponseModel;
 
-use actix_web::http::header::{CacheControl, CacheDirective};
+use actix_web::http::header::{CacheControl, CacheDirective, ContentType};
 use actix_web::{HttpResponse, Responder, get, web};
+use std::io::Write;
 use std::net::IpAddr;
 
 const MAX_IP_ADDRESSES: usize = 50;
@@ -117,24 +119,15 @@ async fn handle(
         Err((message, code)) => return bad_request(message, code),
     };
 
-    let db = data.current();
-
-    let results: LookupResult = match lookup_type.as_str() {
-        "anonymous_ip" => LookupResult::AnonymousIp(db.lookup(&ip_addresses)),
-        "asn" => LookupResult::Asn(db.lookup(&ip_addresses)),
-        "city" => LookupResult::City(db.lookup(&ip_addresses)),
-        "connection_type" => LookupResult::ConnectionType(db.lookup(&ip_addresses)),
-        "country" => LookupResult::Country(db.lookup(&ip_addresses)),
-        "density_income" => LookupResult::DensityIncome(db.lookup(&ip_addresses)),
-        "enterprise" => LookupResult::Enterprise(db.lookup(&ip_addresses)),
-        "isp" => LookupResult::Isp(db.lookup(&ip_addresses)),
-        _ => {
-            return bad_request(
-                "invalid lookup_type".to_string(),
-                "INVALID_LOOKUP_TYPE".to_string(),
-            );
-        }
+    let Ok(lookup_type) = lookup_type.parse::<LookupType>() else {
+        return bad_request(
+            "invalid lookup_type".to_string(),
+            "INVALID_LOOKUP_TYPE".to_string(),
+        );
     };
+
+    let db = data.current();
+    let body = response_body(&db.engine, lookup_type, &ip_addresses);
 
     let mut response = HttpResponse::Ok();
 
@@ -145,10 +138,22 @@ async fn handle(
         ]));
     }
 
-    response.json(LookupResponseModel {
-        results,
-        database_build_epoch: db.build_epoch(),
-    })
+    response.content_type(ContentType::json()).body(body)
+}
+
+/// The body of a lookup response, in the shape of `LookupResponseModel`.
+///
+/// Written by hand, so the engine can write its records straight into the body.
+pub fn response_body(engine: &Engine, lookup_type: LookupType, ip_addresses: &[IpAddr]) -> Vec<u8> {
+    // The capacity that `serde_json::to_vec` starts with
+    let mut body = Vec::with_capacity(128);
+
+    body.extend_from_slice(b"{\"results\":");
+    engine.write_results(lookup_type, ip_addresses, &mut body);
+    write!(body, ",\"database_build_epoch\":{}}}", engine.build_epoch())
+        .expect("writing to a Vec cannot fail");
+
+    body
 }
 
 /// Returns the error message and code on failure

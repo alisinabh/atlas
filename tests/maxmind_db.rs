@@ -2,6 +2,7 @@ mod common;
 
 use atlas_rs::config::DownloadConfig;
 use atlas_rs::db_refresher::UpdatableDB;
+use atlas_rs::engine::LookupType;
 use atlas_rs::maxmind_db::MaxmindDB;
 use common::{CITY_VARIANT, city_mmdb, dir_names, download_config, make_archive, temp_db_dir};
 use std::net::IpAddr;
@@ -25,13 +26,19 @@ fn path_str(dir: &TempDir) -> &str {
     dir.path().to_str().unwrap()
 }
 
+/// The `results` of a `city` lookup on the active database
+fn city_results(db: &MaxmindDB, ips: &[IpAddr]) -> serde_json::Value {
+    let mut results = Vec::new();
+    db.current()
+        .engine
+        .write_results(LookupType::City, ips, &mut results);
+    serde_json::from_slice(&results).unwrap()
+}
+
 fn san_diego_lookup(db: &MaxmindDB) -> Option<String> {
-    let ip: IpAddr = "214.78.120.1".parse().unwrap();
-    let current = db.current();
-    let result = current.lookup::<maxminddb::geoip2::City>(&[ip]);
-    result[&ip]
-        .as_ref()
-        .and_then(|city| city.city.names.english)
+    let results = city_results(db, &["214.78.120.1".parse().unwrap()]);
+    results["214.78.120.1"]["city"]["names"]["en"]
+        .as_str()
         .map(str::to_string)
 }
 
@@ -403,12 +410,11 @@ async fn test_lookup_returns_none_for_special_ips() {
         .map(|ip| ip.parse().unwrap())
         .collect();
 
-    let current = db.current();
-    let result = current.lookup::<maxminddb::geoip2::City>(&ips);
+    let results = city_results(&db, &ips);
 
-    assert!(result[&ips[0]].is_some());
-    assert!(result[&ips[1]].is_none());
-    assert!(result[&ips[2]].is_none());
+    assert!(results["214.78.120.1"].is_object());
+    assert!(results.get("10.0.0.1").unwrap().is_null());
+    assert!(results.get("::ffff:127.0.0.1").unwrap().is_null());
 }
 
 #[tokio::test]
