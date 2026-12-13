@@ -1,0 +1,35 @@
+# Atlas with Docker Compose, serving an IP2Location package.
+#
+#   IP2LOCATION_TOKEN=... docker compose -f examples/compose-ip2location.yaml up -d
+#   curl http://localhost:8080/geoip/lookup/city/8.8.8.8
+#
+# Other services in the same Compose project reach it at http://atlas:8080.
+
+services:
+  atlas:
+    # IP2Location support is not in a release yet. `main` follows the unreleased `main`
+    # branch. Pin this tag to the first release that includes IP2Location, or a newer one:
+    #   gh release view --repo alisinabh/atlas --json tagName --jq .tagName
+    #   https://github.com/alisinabh/atlas/releases/latest
+    image: alisinabh/atlas:main
+    restart: unless-stopped
+    environment:
+      DB_PROVIDER: ip2location
+      IP2LOCATION_TOKEN: ${IP2LOCATION_TOKEN:?set IP2LOCATION_TOKEN}
+      # One database per instance, a package in MMDB format. DB11LITEMMDB is expected to answer
+      # `city` and `country`, DB1LITEMMDB only `country`. `raw` answers either.
+      IP2LOCATION_DB_CODE: DB11LITEMMDB
+      DB_REMOVE_OLD_VERSIONS: "true"
+    volumes:
+      # Keeps the database across restarts, so it is not downloaded again each time.
+      # Every download counts against the download limit of your IP2Location account.
+      - atlas-db:/opt/atlas/db
+    ports:
+      # Atlas has no authentication: publish it on localhost only, or drop this
+      # block if only other services in the project need it.
+      - "127.0.0.1:8080:8080"
+    # No `healthcheck:` here: the image has no shell, curl or wget to run one with.
+    # Check http://localhost:8080/health from outside the container instead.
+
+volumes:
+  atlas-db:

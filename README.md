@@ -7,9 +7,10 @@
 [![Docker image size](https://img.shields.io/docker/image-size/alisinabh/atlas?sort=semver)](https://hub.docker.com/r/alisinabh/atlas)
 [![Docker pulls](https://img.shields.io/docker/pulls/alisinabh/atlas)](https://hub.docker.com/r/alisinabh/atlas)
 
-Atlas is a GeoIP HTTP service built in Rust. It downloads a [MaxMind](https://www.maxmind.com) database,
-keeps it up to date and answers IP geolocation lookups over a very simple HTTP API, so your
-services get current IP data without handling database files themselves.
+Atlas is a GeoIP HTTP service built in Rust. It downloads a [MaxMind](https://www.maxmind.com) database
+or an [IP2Location](https://www.ip2location.com) package, chosen with `DB_PROVIDER`, keeps it up to
+date and answers IP geolocation lookups over a very simple HTTP API, so your services get current IP
+data without handling database files themselves.
 
 Learn more about Atlas in [**my blog post here**](https://hackernoon.com/ip-geo-location-local-database-vs-remote-apifinding-the-middle-ground-with-atlas).
 
@@ -26,10 +27,11 @@ for example https://github.com/alisinabh/atlas/blob/v0.1.0/README.md.
 
 ## Features
 
-- Automatic database updates: downloads MaxMind's GeoIP databases and keeps them current.
+- Automatic database updates: downloads MaxMind's GeoIP databases or IP2Location's packages and keeps them current.
 - Dead-simple HTTP API: one lookup endpoint, up to 50 addresses per request.
 - Low memory footprint: a single small binary; the database is the only sizeable thing it holds in memory.
-- Configurable: choose the MaxMind edition to serve (GeoLite2, GeoIP2, Enterprise, ISP, ...).
+- Configurable: choose the provider, then the MaxMind edition (GeoLite2, GeoIP2, Enterprise, ISP, ...)
+  or the IP2Location package to serve.
 
 ## Quick start
 
@@ -51,6 +53,30 @@ Then look up an address:
 curl http://localhost:8080/geoip/lookup/city/8.8.8.8
 ```
 
+## Providers
+
+An instance serves one database from one provider, chosen with `DB_PROVIDER`. MaxMind is the
+default, and the quick start above uses it.
+
+| Provider | `DB_PROVIDER` | What you need | Variables | Lookup types |
+|---|---|---|---|---|
+| [MaxMind](https://www.maxmind.com) | `maxmind` (the default) | A MaxMind account. GeoLite2 databases are free. | `MAXMIND_ACCOUNT_ID`, `MAXMIND_LICENSE_KEY`, `MAXMIND_DB_VARIANT` | The one that matches the edition, see [API](#api), and `raw` |
+| [IP2Location](https://www.ip2location.com) | `ip2location` | An IP2Location account and its download token. [LITE](https://lite.ip2location.com) packages are free. | `IP2LOCATION_TOKEN`, `IP2LOCATION_DB_CODE` | Packages in MMDB format only. Expected: `city` and `country` for `DB9LITEMMDB` and `DB11LITEMMDB`, `country` for `DB1LITEMMDB`. `raw` for any of them. |
+
+Every variable is described under [Configuration](#configuration).
+
+IP2Location support is not in a release yet: until a release includes it, use the `main` image tag,
+see [Choosing an image version](#choosing-an-image-version). It has not been tried against the real
+service with a valid token yet; only its answer to an invalid token is confirmed. So the lookup types
+in the table follow from the layout that IP2Location's converter is expected to write, and are not
+confirmed with the distributed files.
+
+### Database licences
+
+Whoever operates Atlas with a free database has to follow that database's licence. IP2Location LITE
+requires attribution, see its terms at https://lite.ip2location.com. For MaxMind's GeoLite2
+databases, see the [GeoLite2 page](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data).
+
 ## API
 
 ### `GET /geoip/lookup/{lookup_type}/{ip_addresses}`
@@ -58,7 +84,8 @@ curl http://localhost:8080/geoip/lookup/city/8.8.8.8
 `ip_addresses` is one IPv4 or IPv6 address, or up to 50 of them separated by commas.
 
 `lookup_type` selects the kind of record. An Atlas instance serves **one** database
-(`MAXMIND_DB_VARIANT`), so the lookup type has to match it:
+(`MAXMIND_DB_VARIANT`, or `IP2LOCATION_DB_CODE` with `DB_PROVIDER=ip2location`), so the lookup type
+has to match it:
 
 | `lookup_type` | MaxMind database | Free edition ID |
 |---|---|---|
@@ -73,7 +100,8 @@ curl http://localhost:8080/geoip/lookup/city/8.8.8.8
 | `raw` | Any database, whatever its record layout | |
 
 Paid GeoIP2 editions use the edition ID shown in your MaxMind account. To serve two databases,
-for example City and ASN, run two instances.
+for example City and ASN, run two instances. For the lookup types of an IP2Location package, see
+[Providers](#providers).
 
 `raw` returns the record as it is stored in the database, whatever its fields are. It is meant for
 databases that do not have the record layout of MaxMind's GeoIP2 databases. Byte strings come as
@@ -133,8 +161,9 @@ https://atlas-rs.fly.dev/api-docs/openapi.json and https://atlas-rs.fly.dev/swag
 
 Ready to use examples:
 
-- **Docker Compose:** [`examples/compose.yaml`](examples/compose.yaml)
-- **Kubernetes:** [`examples/kubernetes.yaml`](examples/kubernetes.yaml)
+- **Docker Compose:** [`examples/compose.yaml`](examples/compose.yaml) with MaxMind,
+  [`examples/compose-ip2location.yaml`](examples/compose-ip2location.yaml) with IP2Location
+- **Kubernetes:** [`examples/kubernetes.yaml`](examples/kubernetes.yaml), with MaxMind
 - **Fly.io:** [`fly.toml`](fly.toml), the configuration of the live demo
 
 ### What to know before you write your own
@@ -146,8 +175,8 @@ Ready to use examples:
   downloads one first, so allow for that in startup probes. If no database can be loaded or
   downloaded, for example because the credentials are missing, the process exits with an error.
 - **Storage:** `DB_PATH` (`/opt/atlas/db` in the image) is the only place Atlas writes to. Mount a
-  persistent volume there, otherwise every restart downloads the database again, and MaxMind limits
-  how often an account may download. The rest of the filesystem can be read-only.
+  persistent volume there, otherwise every restart downloads the database again, and MaxMind and
+  IP2Location limit how often an account may download. The rest of the filesystem can be read-only.
 - **One volume per instance.** Do not share a `DB_PATH` between running instances.
 - **User:** the container runs as `65534:65534`, and the volume must be writable for it
   (`fsGroup: 65534` on Kubernetes).
@@ -157,7 +186,8 @@ Ready to use examples:
   so `docker exec ... sh` and health checks that run a command inside the container do not work.
   Use HTTP checks against `/health`.
 - **Updates:** Atlas checks for a new database every `DB_UPDATE_INTERVAL_SECONDS` and retries after
-  5 minutes if that fails. Lookups keep being served from the current database meanwhile.
+  5 minutes if that fails. Lookups keep being served from the current database meanwhile. An
+  IP2Location package is checked at most once a day, see [Configuration](#configuration).
 
 ### Choosing an image version
 
@@ -247,9 +277,11 @@ the check succeeds or not. A restart does not wait: it downloads if there is no 
 ## Common mistakes
 
 - **Every result is `null`.** The lookup type does not match the database. `asn`, `isp` and the other
-  types each need an instance with the matching `MAXMIND_DB_VARIANT`.
+  types each need an instance with the matching `MAXMIND_DB_VARIANT`, or with IP2Location the
+  matching `IP2LOCATION_DB_CODE`, see [Providers](#providers).
 - **The container restarts in a loop on first start.** It has no database and cannot download one.
-  Check `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY`, and that the volume is writable for user `65534`.
+  Check `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY`, or with IP2Location `IP2LOCATION_TOKEN` and
+  `IP2LOCATION_DB_CODE`, and that the volume is writable for user `65534`.
 - **A health check that runs `curl` or `wget` inside the container.** The image has neither. Check
   `/health` over HTTP from outside the container.
 - **No volume on `DB_PATH`.** The database is downloaded again on every restart.
