@@ -74,8 +74,8 @@ curl http://localhost:8080/geoip/lookup/city/8.8.8.8
 Paid GeoIP2 editions use the edition ID shown in your MaxMind account. To serve two databases,
 for example City and ASN, run two instances.
 
-A response maps every requested address to its record. This one is from
-`/geoip/lookup/city/8.8.8.8,10.0.0.1`, with the translated `names` cut down to English:
+A response maps every requested address to its record, in the order of the request. This one is
+from `/geoip/lookup/city/8.8.8.8,10.0.0.1`, with the translated `names` cut down to English:
 
 ```json
 {
@@ -197,10 +197,11 @@ Atlas is configured through environment variables only.
 
 | Variable | Default | Description |
 |---|---|---|
+| `DB_PROVIDER` | `maxmind` | Where the database is downloaded from. Only `maxmind` is accepted; any other value stops Atlas at startup. |
 | `MAXMIND_ACCOUNT_ID` | | MaxMind account ID. Needed whenever a database has to be downloaded. |
 | `MAXMIND_LICENSE_KEY` | | MaxMind license key, generated in the MaxMind portal. Needed whenever a database has to be downloaded. |
 | `MAXMIND_DB_VARIANT` | `GeoLite2-City` | The MaxMind edition ID of the database to serve. |
-| `MAXMIND_DB_DOWNLOAD_URL` | MaxMind's download URL | Only change it if you download from a mirror. `{VARIANT}` is replaced by `MAXMIND_DB_VARIANT`. Must be `https`; plain `http` is only accepted for `localhost` unless `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` is set. The default is `https://download.maxmind.com/geoip/databases/{VARIANT}/download?suffix=tar.gz`. |
+| `MAXMIND_DB_DOWNLOAD_URL` | MaxMind's download URL | Only change it if you download from a mirror. The mirror must name the archive as MaxMind does, `{MAXMIND_DB_VARIANT}_{version}.tar.gz` in the `Content-Disposition` header; an archive of another name is refused. `{VARIANT}` is replaced by `MAXMIND_DB_VARIANT`. Must be `https`; plain `http` is only accepted for `localhost` unless `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` is set. The default is `https://download.maxmind.com/geoip/databases/{VARIANT}/download?suffix=tar.gz`. |
 | `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` | `false` | `true` allows a plain `http` download URL for any host, for example a mirror on your local network. Your MaxMind credentials are then sent unencrypted. |
 | `DB_PATH` | `/opt/atlas/db` | Directory the databases are stored in. |
 | `DB_REMOVE_OLD_VERSIONS` | `false` | `true` removes every other `{MAXMIND_DB_VARIANT}_*` directory in `DB_PATH` once a database is loaded, at startup and after each update. This keeps leftovers of failed updates from filling the disk. By default only the version that an update has just replaced is removed. |
