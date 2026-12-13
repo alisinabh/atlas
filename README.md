@@ -206,14 +206,17 @@ Atlas is configured through environment variables only.
 
 | Variable | Default | Description |
 |---|---|---|
-| `DB_PROVIDER` | `maxmind` | Where the database is downloaded from. Only `maxmind` is accepted; any other value stops Atlas at startup. |
+| `DB_PROVIDER` | `maxmind` | Where the database is downloaded from: `maxmind` or `ip2location`. Only the variables of that provider are read. Any other value stops Atlas at startup. |
 | `MAXMIND_ACCOUNT_ID` | | MaxMind account ID. Needed whenever a database has to be downloaded. |
 | `MAXMIND_LICENSE_KEY` | | MaxMind license key, generated in the MaxMind portal. Needed whenever a database has to be downloaded. |
 | `MAXMIND_DB_VARIANT` | `GeoLite2-City` | The MaxMind edition ID of the database to serve. |
 | `MAXMIND_DB_DOWNLOAD_URL` | MaxMind's download URL | Only change it if you download from a mirror. The mirror must name the archive as MaxMind does, `{MAXMIND_DB_VARIANT}_{version}.tar.gz` in the `Content-Disposition` header; an archive of another name is refused. `{VARIANT}` is replaced by `MAXMIND_DB_VARIANT`. Must be `https`; plain `http` is only accepted for `localhost` unless `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` is set. The default is `https://download.maxmind.com/geoip/databases/{VARIANT}/download?suffix=tar.gz`. |
 | `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` | `false` | `true` allows a plain `http` download URL for any host, for example a mirror on your local network. Your MaxMind credentials are then sent unencrypted. |
+| `IP2LOCATION_TOKEN` | | IP2Location download token of your account. Needed whenever a database has to be downloaded. |
+| `IP2LOCATION_DB_CODE` | `DB11LITEMMDB` | The IP2Location package code of the database to serve. It must be a package in MMDB format, so a code that ends in `MMDB`. |
+| `IP2LOCATION_DB_DOWNLOAD_URL` | IP2Location's download URL | Only change it if you download from a mirror. `{TOKEN}` is replaced by `IP2LOCATION_TOKEN` and `{CODE}` by `IP2LOCATION_DB_CODE`. Must be `https`; plain `http` is only accepted for `localhost`. The default is `https://www.ip2location.com/download?token={TOKEN}&file={CODE}`. |
 | `DB_PATH` | `/opt/atlas/db` | Directory the databases are stored in. |
-| `DB_REMOVE_OLD_VERSIONS` | `false` | `true` removes every other `{MAXMIND_DB_VARIANT}_*` directory in `DB_PATH` once a database is loaded, at startup and after each update. This keeps leftovers of failed updates from filling the disk. By default only the version that an update has just replaced is removed. |
+| `DB_REMOVE_OLD_VERSIONS` | `false` | `true` removes every other `{MAXMIND_DB_VARIANT}_*` directory (`{IP2LOCATION_DB_CODE}_*` for IP2Location) in `DB_PATH` once a database is loaded, at startup and after each update. This keeps leftovers of failed updates from filling the disk. By default only the version that an update has just replaced is removed. |
 | `DB_UPDATE_INTERVAL_SECONDS` | `86400` | How often to check for a new database, in seconds. |
 | `HOST` | `0.0.0.0` | Address to listen on. |
 | `PORT` | `8080` | Port to listen on. |
@@ -225,6 +228,21 @@ that names the variable.
 
 The credentials are not needed while a usable database is already in `DB_PATH`, but without them it is
 never updated.
+
+With `DB_PROVIDER=ip2location`, Atlas serves the IP2Location LITE packages in MMDB format:
+`DB1LITEMMDB`, `DB9LITEMMDB` and `DB11LITEMMDB`. IP2Location's converter writes MMDB files in the
+GeoLite2 layout, so `DB1LITEMMDB` is expected to be answered by the `country` lookup type and
+`DB9LITEMMDB` and `DB11LITEMMDB` by `city` and `country`. This has not been confirmed with the
+distributed files yet. Packages in IP2Location's BIN format, such as `DB11LITEBIN` and the IP2Proxy
+packages, are not supported yet: Atlas does not start with such a code.
+
+According to [IP2Location's FAQ](https://lite.ip2location.com/faq), the LITE packages are updated on
+the 1st and the 15th of a month. Atlas only learns the version of a package by downloading the whole
+archive, and every download counts against the download limit of your account. So it does not check a
+LITE package (a `DB...LITE...` code) before its database is 13 days old, and it checks any
+IP2Location package at most once a day, however short `DB_UPDATE_INTERVAL_SECONDS` is and whether
+the check succeeds or not. A restart does not wait: it downloads if there is no usable database in
+`DB_PATH`.
 
 ## Common mistakes
 

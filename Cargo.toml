@@ -26,6 +26,7 @@ tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["full"] }
 utoipa = "6"
 utoipa-swagger-ui = { version = "10", features = ["actix-web"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,9 +1,10 @@
 #![allow(dead_code)]
 
-use atlas_rs::config::MaxmindConfig;
-use atlas_rs::source::{MaxmindSource, Source};
+use atlas_rs::config::{Ip2LocationConfig, MaxmindConfig};
+use atlas_rs::source::{Ip2LocationSource, MaxmindSource, Source};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
@@ -13,6 +14,7 @@ pub const LICENSE_KEY: &str = "secret";
 
 /// The build time of `city_mmdb()`, 2024-01-08
 pub const CITY_BUILD_EPOCH: u32 = 1_704_728_164;
+pub const IP2LOCATION_TOKEN: &str = "t0kenS3cret";
 
 pub fn test_data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests-data")
@@ -64,6 +66,62 @@ pub fn city_mmdb() -> Vec<u8> {
             .join(format!("{CITY_VARIANT}.mmdb")),
     )
     .unwrap()
+}
+
+/// `mmdb` as if it was built at `build_epoch`
+pub fn mmdb_built_at(mmdb: &[u8], build_epoch: u32) -> Vec<u8> {
+    // The key in the metadata map, then its value: an unsigned 64 bit integer of four bytes
+    const KEY: &[u8] = b"build_epoch\x04\x02";
+
+    let metadata = mmdb
+        .windows(14)
+        .rposition(|window| window == b"\xab\xcd\xefMaxMind.com")
+        .unwrap();
+    let key = mmdb[metadata..]
+        .windows(KEY.len())
+        .position(|window| window == KEY)
+        .unwrap();
+    let value = metadata + key + KEY.len();
+
+    let mut mmdb = mmdb.to_vec();
+    mmdb[value..value + 4].copy_from_slice(&build_epoch.to_be_bytes());
+    mmdb
+}
+
+/// Builds a ZIP archive of deflated files with the given raw (unvalidated) entry names.
+pub fn zip_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+
+    for (name, contents) in entries {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(contents).unwrap();
+    }
+
+    writer.finish().unwrap().into_inner()
+}
+
+/// Builds the archive of an IP2Location package: the database as `db_name`, next to text files.
+pub fn ip2location_archive(db_name: &str, db: &[u8]) -> Vec<u8> {
+    zip_archive(&[
+        ("LICENSE_LITE.TXT", b"license"),
+        ("README_LITE.TXT", b"readme"),
+        (db_name, db),
+    ])
+}
+
+pub fn ip2location_config(code: &str, server_uri: &str) -> Ip2LocationConfig {
+    Ip2LocationConfig {
+        code: code.to_string(),
+        url_template: format!("{server_uri}/download?token={{TOKEN}}&file={{CODE}}"),
+        token: Some(IP2LOCATION_TOKEN.to_string()),
+    }
+}
+
+/// The IP2Location source of the package `code` that downloads from `server_uri`
+pub fn ip2location_source(code: &str, server_uri: &str) -> Source {
+    Source::Ip2Location(Ip2LocationSource::new(ip2location_config(code, server_uri)))
 }
 
 pub fn maxmind_config(variant: &str, server_uri: &str) -> MaxmindConfig {

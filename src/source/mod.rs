@@ -1,5 +1,7 @@
+mod ip2location;
 mod maxmind;
 
+pub use ip2location::{Ip2LocationSource, MAX_DATABASE_BYTES};
 pub use maxmind::MaxmindSource;
 
 use crate::{BoxError, config::ProviderConfig};
@@ -11,6 +13,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug)]
 pub enum Source {
     Maxmind(MaxmindSource),
+    Ip2Location(Ip2LocationSource),
 }
 
 /// A database that `Source::fetch` left in the staging directory
@@ -28,6 +31,7 @@ impl Source {
     pub fn name(&self) -> &str {
         match self {
             Self::Maxmind(source) => source.name(),
+            Self::Ip2Location(source) => source.name(),
         }
     }
 
@@ -35,6 +39,25 @@ impl Source {
     pub fn db_file(&self, version_dir: &Path) -> PathBuf {
         match self {
             Self::Maxmind(source) => source.db_file(version_dir),
+            Self::Ip2Location(source) => source.db_file(version_dir),
+        }
+    }
+
+    /// How old the installed database has to be, by its build time, before an update asks for a
+    /// new one. A provider that publishes on fixed days and counts downloads gives one.
+    pub fn min_age_secs(&self) -> u64 {
+        match self {
+            Self::Maxmind(_) => 0,
+            Self::Ip2Location(source) => source.min_age_secs(),
+        }
+    }
+
+    /// The least time between two attempts of an update to fetch a database, whether they
+    /// succeed or not. A provider whose every attempt is a counted download gives one.
+    pub fn min_fetch_interval_secs(&self) -> u64 {
+        match self {
+            Self::Maxmind(_) => 0,
+            Self::Ip2Location(source) => source.min_fetch_interval_secs(),
         }
     }
 
@@ -50,6 +73,7 @@ impl Source {
     ) -> Result<Option<Fetched>, BoxError> {
         match self {
             Self::Maxmind(source) => source.fetch(staging_path, versions_path).await,
+            Self::Ip2Location(source) => source.fetch(staging_path, versions_path).await,
         }
     }
 }
@@ -58,6 +82,9 @@ impl From<ProviderConfig> for Source {
     fn from(provider: ProviderConfig) -> Self {
         match provider {
             ProviderConfig::Maxmind(config) => Self::Maxmind(MaxmindSource::new(config)),
+            ProviderConfig::Ip2Location(config) => {
+                Self::Ip2Location(Ip2LocationSource::new(config))
+            }
         }
     }
 }

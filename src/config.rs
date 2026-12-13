@@ -7,6 +7,11 @@ pub const DEFAULT_DB_URL: &str =
 /// The variable behind `MaxmindConfig::allow_http`, download errors name it
 pub const MAXMIND_ALLOW_HTTP_VAR: &str = "MAXMIND_DB_DOWNLOAD_ALLOW_HTTP";
 
+pub const DEFAULT_IP2LOCATION_DB_URL: &str =
+    "https://www.ip2location.com/download?token={TOKEN}&file={CODE}";
+
+pub const DEFAULT_IP2LOCATION_DB_CODE: &str = "DB11LITEMMDB";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub provider: ProviderConfig,
@@ -25,6 +30,7 @@ pub struct Config {
 #[derive(Debug, Clone)]
 pub enum ProviderConfig {
     Maxmind(MaxmindConfig),
+    Ip2Location(Ip2LocationConfig),
 }
 
 #[derive(Clone)]
@@ -38,6 +44,16 @@ pub struct MaxmindConfig {
     pub license_key: Option<String>,
 }
 
+#[derive(Clone)]
+pub struct Ip2LocationConfig {
+    /// The package code in upper case, e.g. `DB11LITEMMDB`. It names the database and its version
+    /// directories, so it is letters and digits only.
+    pub code: String,
+    /// Download URL, `{TOKEN}` is replaced by the download token and `{CODE}` by the package code
+    pub url_template: String,
+    pub token: Option<String>,
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         Self::from_lookup(|key| env::var(key).ok())
@@ -48,9 +64,11 @@ impl Config {
 
         let provider = match var("DB_PROVIDER", "maxmind").as_str() {
             "maxmind" => ProviderConfig::Maxmind(MaxmindConfig::from_lookup(&get)?),
+            "ip2location" => ProviderConfig::Ip2Location(Ip2LocationConfig::from_lookup(&get)?),
             provider => {
                 return Err(format!(
-                    "Invalid DB_PROVIDER value: {provider:?}, expected \"maxmind\""
+                    "Invalid DB_PROVIDER value: {provider:?}, \
+                     expected \"maxmind\" or \"ip2location\""
                 ));
             }
         };
@@ -95,7 +113,7 @@ impl MaxmindConfig {
         validate_download_url(
             &config.url_template,
             config.allow_http,
-            MAXMIND_ALLOW_HTTP_VAR,
+            Some(MAXMIND_ALLOW_HTTP_VAR),
         )
         .map_err(|reason| format!("Invalid MAXMIND_DB_DOWNLOAD_URL value: {reason}"))?;
 
@@ -130,6 +148,104 @@ impl fmt::Debug for MaxmindConfig {
                 "license_key",
                 &self.license_key.as_ref().map(|_| "<redacted>"),
             )
+            .finish()
+    }
+}
+
+impl Ip2LocationConfig {
+    fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let default = Self::default();
+
+        let code = get("IP2LOCATION_DB_CODE").unwrap_or(default.code);
+        validate_package_code(&code)?;
+
+        let config = Self {
+            code: normalize_package_code(&code),
+            url_template: get("IP2LOCATION_DB_DOWNLOAD_URL").unwrap_or(default.url_template),
+            // An empty token is what a compose file passes on for a variable that is not set
+            token: get("IP2LOCATION_TOKEN").filter(|token| !token.is_empty()),
+        };
+
+        // The token is in the URL, so there is no way to allow plain http for other hosts.
+        // The reason never quotes the URL, which may hold a token of its own.
+        validate_download_url(&config.url_template, false, None)
+            .map_err(|reason| format!("Invalid IP2LOCATION_DB_DOWNLOAD_URL value: {reason}"))?;
+
+        Ok(config)
+    }
+
+    /// The download URL of the package for `token`. It holds the token, so it is never printed.
+    pub fn download_url(&self, token: &str) -> String {
+        self.url_template
+            .replace("{TOKEN}", &percent_encode(token))
+            .replace("{CODE}", &self.code)
+    }
+}
+
+/// Whether `code` is a package that can be served. The error names `IP2LOCATION_DB_CODE`.
+///
+/// A code becomes a directory name and a part of a URL, so it is letters and digits only. Only
+/// the MMDB packages can be loaded, and a package of another format is refused before it is
+/// downloaded: downloads are limited per account.
+pub(crate) fn validate_package_code(code: &str) -> Result<(), String> {
+    let reason = if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        "a package code has letters and digits only"
+    } else if !normalize_package_code(code).ends_with("MMDB") {
+        "BIN packages are not supported yet, use an MMDB package such as DB11LITEMMDB"
+    } else {
+        return Ok(());
+    };
+
+    Err(format!(
+        "Invalid IP2LOCATION_DB_CODE value: {code:?}, {reason}"
+    ))
+}
+
+/// Package codes are upper case. A file system may or may not tell `db11litemmdb_20240501` from
+/// `DB11LITEMMDB_20240501`, so the version directories are only ever named in one way.
+pub(crate) fn normalize_package_code(code: &str) -> String {
+    code.to_ascii_uppercase()
+}
+
+/// Encodes everything but the unreserved characters of RFC 3986, so `value` stays one value
+/// wherever it is put into a URL
+pub(crate) fn percent_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+
+    encoded
+}
+
+impl Default for Ip2LocationConfig {
+    fn default() -> Self {
+        Self {
+            code: DEFAULT_IP2LOCATION_DB_CODE.to_string(),
+            url_template: DEFAULT_IP2LOCATION_DB_URL.to_string(),
+            token: None,
+        }
+    }
+}
+
+impl fmt::Debug for Ip2LocationConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The URL of a mirror may hold a token in place of `{TOKEN}`, so only the default is shown
+        let url_template = if self.url_template == DEFAULT_IP2LOCATION_DB_URL {
+            DEFAULT_IP2LOCATION_DB_URL
+        } else {
+            "<redacted>"
+        };
+
+        f.debug_struct("Ip2LocationConfig")
+            .field("code", &self.code)
+            .field("url_template", &url_template)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }

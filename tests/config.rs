@@ -1,4 +1,7 @@
-use atlas_rs::config::{Config, DEFAULT_DB_URL, MaxmindConfig, ProviderConfig};
+use atlas_rs::config::{
+    Config, DEFAULT_DB_URL, DEFAULT_IP2LOCATION_DB_URL, Ip2LocationConfig, MaxmindConfig,
+    ProviderConfig,
+};
 use std::collections::HashMap;
 
 fn config_from(vars: &[(&str, &str)]) -> Result<Config, String> {
@@ -12,7 +15,20 @@ fn config_from(vars: &[(&str, &str)]) -> Result<Config, String> {
 fn maxmind(config: &Config) -> &MaxmindConfig {
     match &config.provider {
         ProviderConfig::Maxmind(maxmind) => maxmind,
+        provider => panic!("not MaxMind: {provider:?}"),
     }
+}
+
+fn ip2location(config: &Config) -> &Ip2LocationConfig {
+    match &config.provider {
+        ProviderConfig::Ip2Location(ip2location) => ip2location,
+        provider => panic!("not IP2Location: {provider:?}"),
+    }
+}
+
+/// The configuration of `vars` with `DB_PROVIDER=ip2location`
+fn ip2location_config_from(vars: &[(&str, &str)]) -> Result<Config, String> {
+    config_from(&[vars, &[("DB_PROVIDER", "ip2location")]].concat())
 }
 
 /// Everything a configuration holds, the license key included
@@ -67,12 +83,21 @@ fn test_maxmind_is_the_default_provider() {
 
 #[test]
 fn test_rejects_unknown_provider() {
-    for provider in ["ip2location", "MaxMind", "maxmind ", ""] {
+    for provider in [
+        "url",
+        "MaxMind",
+        "maxmind ",
+        "IP2Location",
+        "ip2location ",
+        "",
+    ] {
         let err = config_from(&[("DB_PROVIDER", provider)]).err().unwrap();
 
         assert_eq!(
             err,
-            format!("Invalid DB_PROVIDER value: {provider:?}, expected \"maxmind\"")
+            format!(
+                "Invalid DB_PROVIDER value: {provider:?}, expected \"maxmind\" or \"ip2location\""
+            )
         );
     }
 }
@@ -255,4 +280,312 @@ fn test_debug_redacts_license_key() {
     let config = config_from(&[("MAXMIND_LICENSE_KEY", "super-secret")]).unwrap();
 
     assert!(!format!("{config:?}").contains("super-secret"));
+}
+
+#[test]
+fn test_ip2location_defaults() {
+    let config = ip2location_config_from(&[]).unwrap();
+    let ip2location = ip2location(&config);
+
+    assert_eq!(ip2location.code, "DB11LITEMMDB");
+    assert_eq!(ip2location.url_template, DEFAULT_IP2LOCATION_DB_URL);
+    assert_eq!(
+        ip2location.url_template,
+        "https://www.ip2location.com/download?token={TOKEN}&file={CODE}"
+    );
+    assert_eq!(ip2location.token, None);
+    assert_eq!(
+        ip2location.download_url("abc"),
+        "https://www.ip2location.com/download?token=abc&file=DB11LITEMMDB"
+    );
+
+    // What is not the provider's is as it is for MaxMind
+    let maxmind = config_from(&[]).unwrap();
+
+    assert_eq!(config.db_path, maxmind.db_path);
+    assert_eq!(
+        config.db_remove_old_versions,
+        maxmind.db_remove_old_versions
+    );
+    assert_eq!(config.update_interval, maxmind.update_interval);
+    assert_eq!(config.host, maxmind.host);
+    assert_eq!(config.port, maxmind.port);
+    assert_eq!(config.swagger_ui_enabled, maxmind.swagger_ui_enabled);
+    assert_eq!(config.lookup_cache_max_age, maxmind.lookup_cache_max_age);
+}
+
+#[test]
+fn test_ip2location_overrides() {
+    let config = ip2location_config_from(&[
+        ("IP2LOCATION_TOKEN", "abc"),
+        ("IP2LOCATION_DB_CODE", "DB1LITEMMDB"),
+        (
+            "IP2LOCATION_DB_DOWNLOAD_URL",
+            "https://mirror.example/{CODE}.zip?key={TOKEN}",
+        ),
+        ("DB_PATH", "/tmp/db"),
+        ("PORT", "9000"),
+    ])
+    .unwrap();
+    let ip2location = ip2location(&config);
+
+    assert_eq!(ip2location.code, "DB1LITEMMDB");
+    assert_eq!(ip2location.token.as_deref(), Some("abc"));
+    assert_eq!(
+        ip2location.download_url("abc"),
+        "https://mirror.example/DB1LITEMMDB.zip?key=abc"
+    );
+    assert_eq!(config.db_path, "/tmp/db");
+    assert_eq!(config.port, 9000);
+}
+
+/// A token stays one query value whatever it holds, and cannot bring a placeholder of its own
+#[test]
+fn test_ip2location_download_url_encodes_the_token() {
+    let config = Ip2LocationConfig::default();
+
+    for (token, encoded) in [
+        ("AZaz09-._~", "AZaz09-._~"),
+        ("a b", "a%20b"),
+        ("a&file=DB26", "a%26file%3DDB26"),
+        ("a/b?c#d%e+f", "a%2Fb%3Fc%23d%25e%2Bf"),
+        ("{CODE}", "%7BCODE%7D"),
+        ("\u{e9}", "%C3%A9"),
+        ("", ""),
+    ] {
+        assert_eq!(
+            config.download_url(token),
+            format!("https://www.ip2location.com/download?token={encoded}&file=DB11LITEMMDB")
+        );
+    }
+}
+
+/// A variable that is set to nothing is a token that is not set
+#[test]
+fn test_ip2location_empty_token_is_no_token() {
+    let config = ip2location_config_from(&[("IP2LOCATION_TOKEN", "")]).unwrap();
+
+    assert_eq!(ip2location(&config).token, None);
+}
+
+/// The code is a directory name and a part of the URL
+#[test]
+fn test_ip2location_rejects_an_invalid_code() {
+    for code in [
+        "",
+        " ",
+        "DB11 LITE",
+        "DB11-LITE",
+        "DB11_LITE",
+        "DB11.LITE",
+        "DB11/LITE",
+        "DB11\\LITE",
+        "../DB11LITEMMDB",
+        "/DB11LITEMMDB",
+        ".",
+        "..",
+        "DB11LITEMMDB&token=x",
+        "DB11LITEMMDB\n",
+        "{TOKEN}",
+        "DB\u{ff11}LITE",
+    ] {
+        let err = ip2location_config_from(&[("IP2LOCATION_DB_CODE", code)])
+            .err()
+            .unwrap();
+
+        assert_eq!(
+            err,
+            format!(
+                "Invalid IP2LOCATION_DB_CODE value: {code:?}, \
+                 a package code has letters and digits only"
+            )
+        );
+    }
+
+    for code in ["DB11LITEMMDB", "DB1LITEMMDB", "DB9LITEMMDB", "DB26MMDB"] {
+        let config = ip2location_config_from(&[("IP2LOCATION_DB_CODE", code)]).unwrap();
+
+        assert_eq!(ip2location(&config).code, code);
+    }
+}
+
+/// A file system may not tell two spellings of a version directory apart, so there is one
+#[test]
+fn test_ip2location_code_is_upper_case() {
+    for code in ["db11litemmdb", "Db11LiteMmdb", "DB11LITEMMDB"] {
+        let config = ip2location_config_from(&[("IP2LOCATION_DB_CODE", code)]).unwrap();
+        let ip2location = ip2location(&config);
+
+        assert_eq!(ip2location.code, "DB11LITEMMDB");
+        assert_eq!(
+            ip2location.download_url("abc"),
+            "https://www.ip2location.com/download?token=abc&file=DB11LITEMMDB"
+        );
+    }
+}
+
+/// There is no engine for BIN files yet, and a package that cannot be loaded is not to be
+/// downloaded at every start
+#[test]
+fn test_ip2location_rejects_a_code_that_is_not_an_mmdb_package() {
+    for code in [
+        "DB11LITEBIN",
+        "db11litebin",
+        "DB11LITEBINIPV6",
+        "PX11LITEBIN",
+        "DBASNLITE",
+        "DB11LITE",
+        "DB11LITECSV",
+        "DB26",
+        "MMDBDB11LITE",
+    ] {
+        let err = ip2location_config_from(&[("IP2LOCATION_DB_CODE", code)])
+            .err()
+            .unwrap();
+
+        assert_eq!(
+            err,
+            format!(
+                "Invalid IP2LOCATION_DB_CODE value: {code:?}, \
+                 BIN packages are not supported yet, use an MMDB package such as DB11LITEMMDB"
+            )
+        );
+    }
+}
+
+/// https only, there is no variable that allows plain http. The message does not quote the URL,
+/// which may hold a token.
+#[test]
+fn test_ip2location_invalid_download_url_messages() {
+    for (url, message) in [
+        (
+            "http://mirror.example/{CODE}?token=s3cret",
+            "Invalid IP2LOCATION_DB_DOWNLOAD_URL value: insecure URL scheme \"http\", use https",
+        ),
+        (
+            "ftp://mirror.example/{CODE}?token=s3cret",
+            "Invalid IP2LOCATION_DB_DOWNLOAD_URL value: unsupported URL scheme \"ftp\", use https",
+        ),
+        (
+            "s3cret",
+            "Invalid IP2LOCATION_DB_DOWNLOAD_URL value: relative URL without a base",
+        ),
+    ] {
+        for allow_http in [None, Some(("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "true"))] {
+            let vars: Vec<_> = [Some(("IP2LOCATION_DB_DOWNLOAD_URL", url)), allow_http]
+                .into_iter()
+                .flatten()
+                .collect();
+
+            assert_eq!(ip2location_config_from(&vars).err().unwrap(), message);
+        }
+    }
+}
+
+#[test]
+fn test_ip2location_allows_http_for_loopback() {
+    for url in [
+        "http://localhost:8000/download?token={TOKEN}&file={CODE}",
+        "http://127.0.0.1:8000/download?token={TOKEN}&file={CODE}",
+        "http://[::1]:8000/{CODE}",
+    ] {
+        assert!(
+            ip2location_config_from(&[("IP2LOCATION_DB_DOWNLOAD_URL", url)]).is_ok(),
+            "{url}"
+        );
+    }
+}
+
+/// The variables of the provider that is not selected are neither read nor validated
+#[test]
+fn test_only_the_selected_provider_is_validated() {
+    const INVALID_MAXMIND: [(&str, &str); 2] = [
+        ("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "yes"),
+        ("MAXMIND_DB_DOWNLOAD_URL", "ftp://mirror/{VARIANT}"),
+    ];
+    const INVALID_IP2LOCATION: [(&str, &str); 2] = [
+        ("IP2LOCATION_DB_CODE", "../x"),
+        ("IP2LOCATION_DB_DOWNLOAD_URL", "ftp://mirror/{CODE}"),
+    ];
+
+    let config = ip2location_config_from(&INVALID_MAXMIND).unwrap();
+
+    assert_eq!(ip2location(&config).code, "DB11LITEMMDB");
+
+    for provider in [None, Some(("DB_PROVIDER", "maxmind"))] {
+        let vars: Vec<_> = INVALID_IP2LOCATION.into_iter().chain(provider).collect();
+        let config = config_from(&vars).unwrap();
+
+        assert_eq!(fields(&config), fields(&config_from(&[]).unwrap()));
+    }
+
+    for var in INVALID_MAXMIND {
+        assert!(config_from(&[var]).is_err(), "{var:?}");
+    }
+    for var in INVALID_IP2LOCATION {
+        assert!(ip2location_config_from(&[var]).is_err(), "{var:?}");
+    }
+}
+
+/// The first invalid variable is reported: the provider, then the code, then the URL, then the
+/// rest
+#[test]
+fn test_ip2location_error_precedence() {
+    const INVALID_CODE: (&str, &str) = ("IP2LOCATION_DB_CODE", "a/b");
+    const INVALID_URL: (&str, &str) = ("IP2LOCATION_DB_DOWNLOAD_URL", "ftp://mirror/{CODE}");
+    const INVALID_PORT: (&str, &str) = ("PORT", "http");
+
+    for (vars, reported) in [
+        (
+            vec![("DB_PROVIDER", "ip2locatio"), INVALID_CODE],
+            "DB_PROVIDER",
+        ),
+        (
+            vec![("DB_PROVIDER", "ip2location"), INVALID_URL, INVALID_CODE],
+            "IP2LOCATION_DB_CODE",
+        ),
+        (
+            vec![("DB_PROVIDER", "ip2location"), INVALID_PORT, INVALID_CODE],
+            "IP2LOCATION_DB_CODE",
+        ),
+        (
+            vec![("DB_PROVIDER", "ip2location"), INVALID_PORT, INVALID_URL],
+            "IP2LOCATION_DB_DOWNLOAD_URL",
+        ),
+        (vec![("DB_PROVIDER", "ip2location"), INVALID_PORT], "PORT"),
+    ] {
+        let err = config_from(&vars).err().unwrap();
+
+        assert!(
+            err.starts_with(&format!("Invalid {reported} value: ")),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn test_ip2location_debug_redacts_the_token() {
+    let ip2location = Ip2LocationConfig {
+        token: Some("super-secret".to_string()),
+        ..Ip2LocationConfig::default()
+    };
+    let debug = format!("{ip2location:?}");
+
+    assert!(!debug.contains("super-secret"), "{debug}");
+    assert!(debug.contains("DB11LITEMMDB"), "{debug}");
+    assert!(debug.contains(DEFAULT_IP2LOCATION_DB_URL), "{debug}");
+
+    // A URL of a mirror may hold the token itself
+    let config = ip2location_config_from(&[
+        ("IP2LOCATION_TOKEN", "super-secret"),
+        (
+            "IP2LOCATION_DB_DOWNLOAD_URL",
+            "https://mirror.example/other-secret/{CODE}?token=third-secret",
+        ),
+    ])
+    .unwrap();
+    let debug = format!("{config:?}");
+
+    assert!(!debug.contains("secret"), "{debug}");
+    assert!(debug.contains("DB11LITEMMDB"), "{debug}");
 }
