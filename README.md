@@ -61,29 +61,35 @@ default, and the quick start above uses it.
 | Provider | `DB_PROVIDER` | What you need | Variables | Lookup types |
 |---|---|---|---|---|
 | [MaxMind](https://www.maxmind.com) | `maxmind` (the default) | A MaxMind account. GeoLite2 databases are free. | `MAXMIND_ACCOUNT_ID`, `MAXMIND_LICENSE_KEY`, `MAXMIND_DB_VARIANT` | The one that matches the edition, see [API](#api), and `raw` |
-| [IP2Location](https://www.ip2location.com) | `ip2location` | An IP2Location account and its download token. [LITE](https://lite.ip2location.com) packages are free. | `IP2LOCATION_TOKEN`, `IP2LOCATION_DB_CODE` | Packages in MMDB format only: `city` and `country` for `DB11LITEMMDB`, `country` for `DB1LITEMMDB`. `raw` for any of them. |
+| [IP2Location](https://www.ip2location.com) | `ip2location` | An IP2Location account and its download token. [LITE](https://lite.ip2location.com) packages are free. | `IP2LOCATION_TOKEN`, `IP2LOCATION_DB_CODE` | Packages in MMDB format only: `city` and `country` for `DB11LITEMMDB`, `country` for `DB1LITEMMDB`, `asn` for `DBASNLITEMMDB`. `raw` for any of them. |
 
 Every variable is described under [Configuration](#configuration).
 
 IP2Location support is not in a release yet: until a release includes it, use the `main` image tag,
-see [Choosing an image version](#choosing-an-image-version). It has not been tried against the real
-service with a valid token yet; only its answer to an invalid token is confirmed. The lookup types
-in the table follow from what IP2Location has stated about the files of `DB1LITEMMDB` and
-`DB11LITEMMDB`: they use the GeoLite2 country and city record layout and hold IPv4 and IPv6
-addresses. Atlas itself has not been run against a real download yet, and its tests use files that
-it builds itself.
+see [Choosing an image version](#choosing-an-image-version). Atlas was run against IP2Location's
+service on 2026-12-14, with the download token of a free account: `DB1LITEMMDB`, `DB11LITEMMDB`
+and `DBASNLITEMMDB` were downloaded, installed and looked up, and each answered the lookup types
+that the table gives it. The download limit of the account was not reached in that run, so what
+the service answers beyond the limit has not been seen. Atlas prints the start of any text that
+the service sends in place of an archive. See [Configuration](#configuration) for what the files
+hold.
 
 ### Database licences
 
 Whoever operates Atlas with a free database has to follow that database's licence.
 
-The IP2Location LITE packages in MMDB format, DB1 and DB11, are released under Creative Commons
-Attribution-ShareAlike 4.0 (CC BY-SA 4.0), which requires attribution. IP2Location asks for this
-sentence, with the name of your product in it:
+The IP2Location LITE packages in MMDB format, DB1, DB11 and ASN, are released under Creative
+Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0), which requires attribution. IP2Location asks for
+this sentence for DB1 and DB11, with the name of your product in it:
 
 > [Product Name] uses the IP2Location LITE database for [IP geolocation](https://www.ip2location.com).
 
-See [IP2Location's terms of use](https://lite.ip2location.com/terms-of-use).
+For the ASN package:
+
+> [Product Name] uses the IP2Location ASN LITE database for [autonomous system lookup](https://www.ip2location.com).
+
+Both are from the `README_LITE.TXT` of the archives of 1 December 2026. See
+[IP2Location's terms of use](https://lite.ip2location.com/terms-of-use).
 
 For MaxMind's GeoLite2 databases, see the
 [GeoLite2 page](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data).
@@ -198,7 +204,8 @@ Ready to use examples:
   Use HTTP checks against `/health`.
 - **Updates:** Atlas checks for a new database every `DB_UPDATE_INTERVAL_SECONDS` and retries after
   5 minutes if that fails. Lookups keep being served from the current database meanwhile. An
-  IP2Location package is checked at most once a day, see [Configuration](#configuration).
+  IP2Location package is checked at most once a day, also across restarts, see
+  [Configuration](#configuration).
 
 ### Choosing an image version
 
@@ -270,20 +277,47 @@ that names the variable.
 The credentials are not needed while a usable database is already in `DB_PATH`, but without them it is
 never updated.
 
-With `DB_PROVIDER=ip2location`, Atlas serves the IP2Location LITE packages in MMDB format:
-`DB1LITEMMDB` and `DB11LITEMMDB`. Other LITE packages, such as DB9, are not offered in MMDB format.
-According to IP2Location, both files use the GeoLite2 country and city record layout and hold IPv4
-and IPv6 addresses, so `DB1LITEMMDB` is answered by the `country` lookup type and `DB11LITEMMDB` by
-`city` and `country`. Atlas has not been run against a real download yet. Packages in IP2Location's
-BIN format, such as `DB11LITEBIN` and the IP2Proxy packages, are not supported yet: Atlas does not
-start with such a code.
+With `DB_PROVIDER=ip2location`, Atlas serves IP2Location's packages in MMDB format. These three
+were downloaded from IP2Location's service and looked up on 2026-12-14:
+
+| Package | `IP2LOCATION_DB_CODE` | Lookup types that answer |
+|---|---|---|
+| LITE DB1, country | `DB1LITEMMDB` | `country`, `raw` |
+| LITE DB11, city | `DB11LITEMMDB` (the default) | `city`, `country`, `raw` |
+| LITE ASN | `DBASNLITEMMDB` | `asn`, `raw` |
+
+The files have the record layout of MaxMind's GeoLite2 Country, City and ASN databases and hold
+IPv4 and IPv6 addresses. A record of `DB11LITEMMDB` has fewer fields than one of GeoLite2 City: no
+`location.accuracy_radius`, no `location.metro_code`, no `traits` and no `represented_country`.
+The name of a city is in English only, and `postal.code` is `-` where IP2Location has no postal
+code.
+
+A free account can download the LITE packages DB1, DB3, DB5, DB11 and ASN. There is no LITE DB9.
+DB3 and DB5 were not tried in MMDB format. IP2Location answers the code of a package that it does
+not have, such as `DB9LITEMMDB`, with status 404. Atlas then stops with this error:
+
+```
+Bad download response status code: 404 Not Found. The download server does not know the package DB9LITEMMDB, check IP2LOCATION_DB_CODE
+```
+
+Packages in IP2Location's BIN format, such as `DB11LITEBIN` and the IP2Proxy packages, are not
+supported yet: Atlas does not start with such a code.
 
 According to [IP2Location's FAQ](https://lite.ip2location.com/faq), the LITE packages are updated on
 the 1st and the 15th of a month. Atlas only learns the version of a package by downloading the whole
 archive, and every download counts against the download limit of your account. So it does not check a
 LITE package (a `DB...LITE...` code) before its database is 13 days old, and it checks any
 IP2Location package at most once a day, however short `DB_UPDATE_INTERVAL_SECONDS` is and whether
-the check succeeds or not. A restart does not wait: it downloads if there is no usable database in
+the check succeeds or not.
+
+That day also holds across a restart. Before Atlas asks IP2Location for a package, it writes the
+time into the file `last-check` next to the database in `DB_PATH`. A restart within a day of that
+time loads the database and sends no request, and no check is made before the rest of that day
+is over. In the run of 2026-12-14, two restarts after a download of `DB1LITEMMDB` sent none. A
+database without that file, or with one that Atlas cannot read, is checked by the first update
+after a start, and so is one whose file holds a time ahead of the clock. Remove the file to have
+the next start check at once. A check that fails counts too. An attempt without a token sends no
+request and is not counted. A restart always downloads if there is no usable database in
 `DB_PATH`.
 
 ## Common mistakes

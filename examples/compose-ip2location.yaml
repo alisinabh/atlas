@@ -16,8 +16,8 @@ services:
     environment:
       DB_PROVIDER: ip2location
       IP2LOCATION_TOKEN: ${IP2LOCATION_TOKEN:?set IP2LOCATION_TOKEN}
-      # One database per instance, a package in MMDB format. DB11LITEMMDB is expected to answer
-      # `city` and `country`, DB1LITEMMDB only `country`. `raw` answers either.
+      # One database per instance, a package in MMDB format. DB11LITEMMDB answers `city` and
+      # `country`, DB1LITEMMDB `country` and DBASNLITEMMDB `asn`. `raw` answers any of them.
       IP2LOCATION_DB_CODE: DB11LITEMMDB
       DB_REMOVE_OLD_VERSIONS: "true"
     volumes:
