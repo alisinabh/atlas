@@ -3,7 +3,7 @@ mod common;
 use atlas_rs::BoxError;
 use atlas_rs::config::{Config, Ip2LocationConfig};
 use atlas_rs::database::Database;
-use atlas_rs::db_refresher::UpdatableDB;
+use atlas_rs::db_refresher::{UpdatableDB, start_db_update_daemon};
 use atlas_rs::engine::LookupType;
 use atlas_rs::source::{Fetched, Ip2LocationSource, MAX_DATABASE_BYTES, Source};
 use common::{
@@ -454,6 +454,30 @@ async fn test_fetch_reports_a_bad_status() {
 
         assert_eq!(fetch_error(response).await, message);
     }
+}
+
+/// The storage host that the download is redirected to does not know the package codes: its
+/// 404 is reported as it is
+#[tokio::test]
+async fn test_fetch_reports_a_404_of_the_storage_host_without_a_hint() {
+    let server = server_with(
+        ResponseTemplate::new(302).insert_header("location", "/storage/DB11.ZIP"),
+        1,
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/storage/DB11.ZIP"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (fetched, _versions) = fetch(&source(&server)).await;
+
+    assert_eq!(
+        message(&fetched.unwrap_err()),
+        "Bad download response status code: 404 Not Found"
+    );
 }
 
 /// The download is redirected to a storage host, which is not told the token
@@ -1527,10 +1551,22 @@ async fn test_update_goes_on_in_a_read_only_version_dir() {
     };
 
     set_mode(0o555);
+
+    // Root writes into any directory, so there is nothing to see as root
+    let is_writable = std::fs::write(version_dir.join("probe"), b"").is_ok();
+    if is_writable {
+        std::fs::remove_file(version_dir.join("probe")).unwrap();
+        eprintln!("SKIPPED: the directory is writable in spite of its mode, is this root?");
+    }
+
     let db = Database::init(source(&server), path_str(&dir), false)
         .await
         .unwrap();
     db.update_db(0).await.unwrap();
+
+    if !is_writable {
+        assert_eq!(dir_names(&version_dir), vec![DB_FILE]);
+    }
 
     // The newer build is installed all the same
     assert_eq!(db.current().base_path, dir.path().join(VERSION_DIR));
@@ -1540,6 +1576,323 @@ async fn test_update_goes_on_in_a_read_only_version_dir() {
     if version_dir.exists() {
         set_mode(0o755);
     }
+}
+
+/// A link in the place of the file is not followed, wherever it leads: the server is asked, and
+/// the link is replaced by the file
+#[cfg(unix)]
+#[tokio::test]
+async fn test_restart_ignores_a_link_in_the_place_of_the_check_time() {
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let version_dir = dir.path().join(INSTALLED_DIR);
+    let outside = TempDir::new().unwrap();
+    let target = outside.path().join("target");
+    let fresh = format!("checked-at: {}\n", now());
+    let server = server_with(
+        ResponseTemplate::new(200).set_body_string("NO PERMISSION"),
+        1,
+    )
+    .await;
+
+    std::fs::write(&target, &fresh).unwrap();
+    std::os::unix::fs::symlink(&target, version_dir.join(CHECK_FILE)).unwrap();
+
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    db.update_db(0).await.unwrap_err();
+
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), fresh);
+    assert!(
+        version_dir
+            .join(CHECK_FILE)
+            .symlink_metadata()
+            .unwrap()
+            .is_file()
+    );
+    assert!(check_time(&version_dir).is_some());
+    assert_eq!(dir_names(outside.path()), vec!["target"]);
+}
+
+/// The file is written next to its place first. A link there is not written through: it may
+/// lead to any file that the process can write.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_check_time_is_not_written_through_a_link() {
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let version_dir = dir.path().join(INSTALLED_DIR);
+    let outside = TempDir::new().unwrap();
+    let target = outside.path().join("target");
+    let server = server_with(
+        ResponseTemplate::new(200).set_body_string("NO PERMISSION"),
+        1,
+    )
+    .await;
+
+    std::fs::write(&target, b"not to be touched").unwrap();
+    std::os::unix::fs::symlink(&target, version_dir.join(".last-check.tmp")).unwrap();
+
+    let started = now();
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    db.update_db(0).await.unwrap_err();
+
+    assert_eq!(std::fs::read(&target).unwrap(), b"not to be touched");
+    assert_eq!(dir_names(outside.path()), vec!["target"]);
+    assert_eq!(dir_names(&version_dir), vec![DB_FILE, CHECK_FILE]);
+    assert!(check_time(&version_dir).unwrap() >= started);
+}
+
+/// A database that does not load is replaced at startup, whenever the server was last asked:
+/// there is nothing to serve
+#[tokio::test]
+async fn test_init_replaces_a_broken_database_within_a_day_of_the_last_check() {
+    let dir = TempDir::new().unwrap();
+    let broken = dir.path().join(VERSION_DIR);
+    std::fs::create_dir(&broken).unwrap();
+    std::fs::write(broken.join(DB_FILE), b"garbage").unwrap();
+    set_check_time(&broken, now());
+    let server = server_with(archive_response(city_archive()), 1).await;
+
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+    assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
+    assert_eq!(dir_names(&broken), vec![DB_FILE, CHECK_FILE]);
+
+    // The download of the replacement is the last check from now on
+    db.update_db(0).await.unwrap();
+}
+
+/// The time is for the version that a restart loads, which is the newest one of the directory
+#[tokio::test]
+async fn test_check_time_is_stored_in_the_newest_version() {
+    const OLDER_DIR: &str = "DB11LITEMMDB_19990101";
+
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let older = dir.path().join(OLDER_DIR);
+    std::fs::create_dir(&older).unwrap();
+    std::fs::copy(
+        dir.path().join(INSTALLED_DIR).join(DB_FILE),
+        older.join(DB_FILE),
+    )
+    .unwrap();
+    let server = server_with(
+        ResponseTemplate::new(200).set_body_string("NO PERMISSION"),
+        1,
+    )
+    .await;
+
+    for _ in 0..2 {
+        let db = Database::init(source(&server), path_str(&dir), false)
+            .await
+            .unwrap();
+
+        assert_eq!(db.current().base_path, dir.path().join(INSTALLED_DIR));
+
+        // The second process finds the time of the first one, and does not ask
+        let _ = db.update_db(0).await;
+
+        assert_eq!(dir_names(&older), vec![DB_FILE]);
+        assert_eq!(
+            dir_names(&dir.path().join(INSTALLED_DIR)),
+            vec![DB_FILE, CHECK_FILE]
+        );
+    }
+}
+
+/// A port of this host that nothing listens on
+fn closed_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A server that cannot be connected to was not asked. The account is not charged for a
+/// request that was never sent, so neither the running process nor a restart waits a day: the
+/// time of the last check is the one before the attempt.
+#[tokio::test]
+async fn test_a_failed_connection_is_no_check() {
+    let unreachable = format!("http://127.0.0.1:{}", closed_port());
+    let two_days_ago = now() - 2 * DAY_SECS;
+
+    for checked_before in [None, Some(two_days_ago)] {
+        let dir = installed(CODE, 30 * DAY_SECS);
+        let version_dir = dir.path().join(INSTALLED_DIR);
+
+        if let Some(checked_before) = checked_before {
+            set_check_time(&version_dir, checked_before);
+        }
+
+        let db = Database::init(
+            common::ip2location_source(CODE, &unreachable),
+            path_str(&dir),
+            false,
+        )
+        .await
+        .unwrap();
+
+        // The retry of the updater, five minutes later, tries to connect again
+        for _ in 0..3 {
+            let err = db.update_db(0).await.unwrap_err();
+
+            assert_eq!(message(&err), "error sending request: could not connect");
+            assert_eq!(check_time(&version_dir), checked_before);
+            assert_eq!(
+                dir_names(&version_dir).contains(&CHECK_FILE.to_string()),
+                checked_before.is_some()
+            );
+        }
+        drop(db);
+
+        // A restart with a server that answers asks it at once
+        let server = server_with(archive_response(city_archive()), 1).await;
+        let db = Database::init(source(&server), path_str(&dir), false)
+            .await
+            .unwrap();
+        db.update_db(0).await.unwrap();
+
+        assert_eq!(db.current().base_path, dir.path().join(VERSION_DIR));
+    }
+}
+
+/// The server answered with a redirect, so it was asked: a storage host that cannot be
+/// connected to does not take that back
+#[tokio::test]
+async fn test_a_failed_connection_to_the_storage_host_is_a_check() {
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let version_dir = dir.path().join(INSTALLED_DIR);
+    let location = format!("http://127.0.0.1:{}/storage/DB11.ZIP", closed_port());
+    let server = server_with(
+        ResponseTemplate::new(302).insert_header("location", location.as_str()),
+        1,
+    )
+    .await;
+    let started = now();
+
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    let err = db.update_db(0).await.unwrap_err();
+
+    assert_eq!(message(&err), "error sending request: could not connect");
+    assert!(check_time(&version_dir).unwrap() >= started);
+
+    // Held back, in this process and after a restart
+    assert!(db.update_db(0).await.unwrap().is_some());
+    drop(db);
+
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+
+    assert!(db.update_db(0).await.unwrap().is_some());
+}
+
+/// Waits until `server` has received `requests` requests, for a few seconds at most
+async fn received(server: &MockServer, requests: usize) -> bool {
+    for _ in 0..500 {
+        if server.received_requests().await.unwrap().len() >= requests {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    false
+}
+
+/// Time for the updater to get to its next sleep
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+/// An update that is held back after a restart is made when the day is over. The updater does
+/// not sleep for a whole update interval first: that was a check after 47 hours.
+#[tokio::test]
+async fn test_updater_checks_when_the_day_is_over_after_a_restart() {
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let server = server_with(archive_response(city_archive()), 1).await;
+    let requests = async || server.received_requests().await.unwrap().len();
+
+    // Asked 23 hours ago, by a process that is gone
+    set_check_time(&dir.path().join(INSTALLED_DIR), now() - 23 * 60 * 60);
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    let db = actix_web::web::Data::new(db);
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), DAY_SECS));
+
+    settle().await;
+    assert_eq!(requests().await, 0);
+
+    skip(58 * MINUTE).await;
+    settle().await;
+    assert_eq!(requests().await, 0);
+
+    // The 24 hours are over
+    skip(3 * MINUTE).await;
+    assert!(received(&server, 1).await);
+
+    for _ in 0..500 {
+        if db.current().base_path == dir.path().join(VERSION_DIR) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(db.current().base_path, dir.path().join(VERSION_DIR));
+
+    // The next check is an update interval after this one
+    settle().await;
+    skip(DAY - 5 * MINUTE).await;
+    settle().await;
+    assert_eq!(requests().await, 1);
+
+    updater.abort();
+}
+
+/// An update that was made is followed by the next one an update interval later, as it always
+/// was, and not when the server may be asked again
+#[tokio::test]
+async fn test_updater_keeps_the_update_interval_after_a_check() {
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let server = server_with(archive_response(city_archive()), 2).await;
+    let requests = async || server.received_requests().await.unwrap().len();
+
+    // No time of a check: the first update asks the server
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    let db = actix_web::web::Data::new(db);
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), 2 * DAY_SECS));
+
+    assert!(received(&server, 1).await);
+    for _ in 0..500 {
+        if db.current().base_path == dir.path().join(VERSION_DIR) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    settle().await;
+
+    // The server may be asked again after 24 hours, the update is due after 48
+    skip(47 * HOUR).await;
+    settle().await;
+    assert_eq!(requests().await, 1);
+
+    skip(2 * HOUR).await;
+    assert!(received(&server, 2).await);
+
+    settle().await;
+    updater.abort();
 }
 
 /// The updater tries again five minutes after a failure. An archive that cannot be installed

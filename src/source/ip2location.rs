@@ -1,4 +1,4 @@
-use super::{Fetched, last_check};
+use super::{Fetched, ServerNotReached, last_check};
 use crate::{
     BoxError,
     config::{Ip2LocationConfig, normalize_package_code, percent_encode, validate_package_code},
@@ -11,6 +11,8 @@ use crate::{
 };
 use futures_util::StreamExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::{fs::File, io::AsyncWriteExt};
 
@@ -193,7 +195,7 @@ impl Ip2LocationSource {
         }
 
         // The new version is the one that a restart loads from now on
-        store_check_time(&unversioned_dir, checked_at).await;
+        last_check::store(&unversioned_dir, checked_at).await;
 
         let staged_db_path = staging_path.join(&version_dir);
         tokio::fs::rename(&unversioned_dir, &staged_db_path).await?;
@@ -208,7 +210,8 @@ impl Ip2LocationSource {
     /// for it. That time is stored in `installed_dir` before the request is sent, so a download
     /// that fails or that ends the process is not repeated by a restart within
     /// `MIN_FETCH_INTERVAL_SECS`. An attempt that does not get as far as the request, for
-    /// example without a token, stores nothing.
+    /// example without a token, stores nothing. If no connection to the download server can be
+    /// made, what was stored before is put back and the error is a `ServerNotReached`.
     ///
     /// The URL holds the token. It is never printed, and no `reqwest` error is passed on.
     async fn download(
@@ -219,7 +222,20 @@ impl Ip2LocationSource {
     ) -> Result<u64, BoxError> {
         let url = validate_download_url(&self.config.download_url(token), false, None)?;
 
+        // Once the download server has answered with a redirect, it has been asked: what goes
+        // wrong at the storage host is neither its answer nor a failure to reach it
+        let was_redirected = Arc::new(AtomicBool::new(false));
+        let note_redirect = {
+            let was_redirected = was_redirected.clone();
+
+            reqwest::redirect::Policy::custom(move |attempt| {
+                was_redirected.store(true, Ordering::Relaxed);
+                reqwest::redirect::Policy::default().redirect(attempt)
+            })
+        };
+
         let client = reqwest::Client::builder()
+            .redirect(note_redirect)
             // An https download must not be redirected to plain http
             .https_only(url.scheme() == "https")
             // The download is redirected to a storage host, which must not learn the token
@@ -231,15 +247,34 @@ impl Ip2LocationSource {
             .map_err(request_error)?;
 
         let checked_at = current_time_unix();
+        let checked_before = match installed_dir {
+            Some(installed_dir) => last_check::read(installed_dir).await,
+            None => None,
+        };
 
         if let Some(installed_dir) = installed_dir {
-            store_check_time(installed_dir, checked_at).await;
+            last_check::store(installed_dir, checked_at).await;
         }
 
-        let response = client.get(url).send().await.map_err(request_error)?;
+        let response = match client.get(url).send().await {
+            Ok(response) => response,
+            // No request was sent, so the account is not charged for one and nothing is to be
+            // waited for
+            Err(error) if error.is_connect() && !was_redirected.load(Ordering::Relaxed) => {
+                if let Some(installed_dir) = installed_dir {
+                    last_check::put_back(installed_dir, checked_before).await;
+                }
 
-        // IP2Location answers the code of a package that it does not have with its 404 page
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
+                return Err(ServerNotReached(request_error(error).to_string()).into());
+            }
+            Err(error) => return Err(request_error(error)),
+        };
+
+        // IP2Location answers the code of a package that it does not have with its 404 page.
+        // The 404 of a storage host that it redirects to says nothing about the code.
+        if response.status() == reqwest::StatusCode::NOT_FOUND
+            && !was_redirected.load(Ordering::Relaxed)
+        {
             return Err(format!(
                 "Bad download response status code: {}. The download server does not know the \
                  package {}, check IP2LOCATION_DB_CODE",
@@ -290,17 +325,6 @@ impl Ip2LocationSource {
         archive.file.flush().await?;
 
         Ok(checked_at)
-    }
-}
-
-/// Stores the time of an update check in a version directory. A failure is only reported: the
-/// next restart then asks the server again, and an update is never held back by it.
-async fn store_check_time(version_dir: &Path, checked_at: u64) {
-    if let Err(reason) = last_check::write(version_dir, checked_at).await {
-        println!(
-            "Failed to store the time of the update check in {}: {reason}",
-            version_dir.display()
-        );
     }
 }
 

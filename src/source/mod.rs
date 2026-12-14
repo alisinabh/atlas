@@ -8,6 +8,7 @@ pub use maxmind::MaxmindSource;
 use crate::{BoxError, config::ProviderConfig};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{error::Error, fmt};
 
 /// Where a database comes from: how it is downloaded, unpacked and versioned.
 ///
@@ -17,6 +18,19 @@ pub enum Source {
     Maxmind(MaxmindSource),
     Ip2Location(Ip2LocationSource),
 }
+
+/// The error of a fetch that could not connect to the download server. No request was sent, so
+/// it is no attempt that `Source::min_fetch_interval_secs` counts: the next update tries again.
+#[derive(Debug)]
+pub struct ServerNotReached(pub(crate) String);
+
+impl fmt::Display for ServerNotReached {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for ServerNotReached {}
 
 /// A database that `Source::fetch` left in the staging directory
 #[derive(Debug)]
@@ -61,6 +75,13 @@ impl Source {
             Self::Maxmind(_) => 0,
             Self::Ip2Location(source) => source.min_fetch_interval_secs(),
         }
+    }
+
+    /// Whether an update that `min_fetch_interval_secs` holds back is made as soon as that
+    /// time is over, and not only when the next update is due. A provider whose update can be
+    /// held back for the rest of a day after a restart asks for it.
+    pub fn updates_when_fetch_is_allowed(&self) -> bool {
+        matches!(self, Self::Ip2Location(_))
     }
 
     /// How long ago the server was last asked for a database, if `version_dir`, the version

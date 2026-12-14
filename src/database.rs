@@ -3,7 +3,7 @@ use crate::{
     db_refresher::UpdatableDB,
     download_utils::AlreadyDownloaded,
     engine::Engine,
-    source::{Fetched, Source},
+    source::{Fetched, ServerNotReached, Source},
 };
 use arc_swap::ArcSwap;
 use std::{
@@ -128,9 +128,10 @@ impl Database {
         })
     }
 
-    /// Notes that the source is asked for a database now, unless it was asked less than
-    /// `Source::min_fetch_interval_secs` ago. Then the time that is left is returned.
-    fn begin_fetch_attempt(&self) -> Result<(), Duration> {
+    /// Notes that the source is asked for a database now and returns the attempt that was
+    /// noted before, unless the source was asked less than `Source::min_fetch_interval_secs`
+    /// ago. Then the time that is left is returned.
+    fn begin_fetch_attempt(&self) -> Result<Option<FetchAttempt>, Duration> {
         let min_interval = Duration::from_secs(self.source.min_fetch_interval_secs());
         let mut last_attempt = self
             .last_fetch_attempt
@@ -145,9 +146,15 @@ impl Database {
             return Err(left);
         }
 
-        *last_attempt = Some(FetchAttempt::now());
+        Ok(last_attempt.replace(FetchAttempt::now()))
+    }
 
-        Ok(())
+    /// Takes back what `begin_fetch_attempt` noted: the source was not asked after all
+    fn cancel_fetch_attempt(&self, attempt_before: Option<FetchAttempt>) {
+        *self
+            .last_fetch_attempt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = attempt_before;
     }
 
     /// The name of the database, the prefix of its version directories: `{name}_{version}`
@@ -321,7 +328,7 @@ impl Database {
 }
 
 impl UpdatableDB for Database {
-    async fn update_db(&self, db_min_age_secs: u64) -> Result<(), BoxError> {
+    async fn update_db(&self, db_min_age_secs: u64) -> Result<Option<Duration>, BoxError> {
         let stale_db = self.current();
 
         // The update interval, or more if the source knows that nothing newer can be out yet
@@ -329,22 +336,34 @@ impl UpdatableDB for Database {
 
         if stale_db.build_epoch().saturating_add(min_age_secs) > current_time_unix() {
             println!("Database is too new to update");
-            return Ok(());
+            return Ok(None);
         }
 
         // An attempt that failed counts too, so the retry of the updater waits as well
-        if let Err(left) = self.begin_fetch_attempt() {
-            println!(
-                "Database was checked less than {}s ago, the next check is allowed in {}s",
-                self.source.min_fetch_interval_secs(),
-                left.as_secs().max(1)
-            );
-            return Ok(());
-        }
+        let attempt_before = match self.begin_fetch_attempt() {
+            Ok(attempt_before) => attempt_before,
+            Err(left) => {
+                println!(
+                    "Database was checked less than {}s ago, the next check is allowed in {}s",
+                    self.source.min_fetch_interval_secs(),
+                    left.as_secs().max(1)
+                );
 
-        let Some(latest_db) = Self::fetch_latest_db(&self.source, &self.base_path, None).await?
-        else {
-            return Ok(());
+                return Ok(self.source.updates_when_fetch_is_allowed().then_some(left));
+            }
+        };
+
+        let latest_db = Self::fetch_latest_db(&self.source, &self.base_path, None)
+            .await
+            .inspect_err(|error| {
+                // Unless the server was not asked at all: the retry of the updater asks it
+                if error.is::<ServerNotReached>() {
+                    self.cancel_fetch_attempt(attempt_before);
+                }
+            })?;
+
+        let Some(latest_db) = latest_db else {
+            return Ok(None);
         };
 
         println!(
@@ -370,7 +389,7 @@ impl UpdatableDB for Database {
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 }
 
