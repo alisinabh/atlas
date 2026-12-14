@@ -1,26 +1,22 @@
-use super::{Fetched, ServerNotReached, last_check};
+use super::{
+    DOWNLOAD_TIMEOUT, Fetched, MAX_DATABASE_BYTES, ServerNotReached, build_date, current_time_unix,
+    last_check,
+};
 use crate::{
     BoxError,
     config::{Ip2LocationConfig, normalize_package_code, percent_encode, validate_package_code},
     database::Database,
     download_utils::{
-        CONNECT_TIMEOUT, READ_TIMEOUT, ZIP_SIGNATURE, extract_db_from_zip, validate_download_url,
+        self, CONNECT_TIMEOUT, LimitedFile, MESSAGE_WINDOW_BYTES, READ_TIMEOUT, ZIP_SIGNATURE,
+        extract_db_from_zip, request_error, validate_download_url,
     },
-    engine::{BIN_EXT, Engine, MMDB_EXT},
+    engine::{BIN_EXT, MMDB_EXT},
 };
 use futures_util::StreamExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::{fs::File, io::AsyncWriteExt};
-
-/// The largest archive that is downloaded and the largest database that is extracted from it.
-///
-/// The commercial BIN packages with every column are a few GB, so this leaves room for them to
-/// grow. It only keeps a broken or hostile server from filling the volume: a deflate stream can
-/// expand to a thousand times its size.
-pub const MAX_DATABASE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+use std::time::Duration;
 
 /// The LITE geolocation and ASN packages are refreshed on the 1st and the 15th of a month, and
 /// downloads are limited per account. Each check downloads the whole archive, so a database that
@@ -32,23 +28,10 @@ const LITE_MIN_AGE_SECS: u64 = 13 * 24 * 60 * 60;
 /// of the account.
 const MIN_FETCH_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
-/// For the whole download. The connect and the read timeout bound single steps, so a server that
-/// sends a byte a minute would hold the update task for good. A package of a few GB takes this
-/// long at about 10 Mbit/s.
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-
-/// How far ahead of the clock a build time may be. A database from the future would sort above
-/// every real version and be too new to update for as long.
-const MAX_BUILD_AHEAD_SECS: u64 = 24 * 60 * 60;
-
 const ARCHIVE_FILE: &str = "download.zip";
 
 /// Holds the database until its build date, and with it its version directory, is known
 const UNVERSIONED_DIR: &str = "extracted";
-
-/// How much of a response that is not an archive is read, and how much of that is reported
-const MESSAGE_WINDOW_BYTES: usize = 1024;
-const MESSAGE_MAX_CHARS: usize = 200;
 
 /// IP2Location's packages: a ZIP archive behind a download token that is part of the URL.
 ///
@@ -165,22 +148,7 @@ impl Ip2LocationSource {
         extract_db_from_zip(&archive_path, &db_file, self.max_database_bytes).await?;
         tokio::fs::remove_file(&archive_path).await?;
 
-        // The lifecycle loads the file again to verify it. This engine is dropped before that,
-        // so two copies of the new database are never in memory.
-        let build_epoch = tokio::task::spawn_blocking(move || {
-            Engine::open(&db_file).map(|engine| engine.build_epoch())
-        })
-        .await??;
-
-        if build_epoch > current_time_unix().saturating_add(MAX_BUILD_AHEAD_SECS) {
-            return Err(format!(
-                "Refusing a database that claims to be built in the future, at {build_epoch}"
-            )
-            .into());
-        }
-
-        let build_date = utc_date(build_epoch)
-            .ok_or_else(|| format!("Unusable database build time {build_epoch}"))?;
+        let build_date = build_date(db_file).await?;
         let version_dir = format!("{}_{build_date}", self.name());
 
         if let Some(versions_path) = versions_path
@@ -308,11 +276,8 @@ impl Ip2LocationSource {
 
         println!("Saving database in {}", archive_path.display());
 
-        let mut archive = LimitedFile {
-            file: File::create(archive_path).await?,
-            written: 0,
-            max_bytes: self.max_database_bytes,
-        };
+        let mut archive =
+            LimitedFile::create(archive_path, self.max_database_bytes, "an archive").await?;
 
         archive.append(&head).await?;
 
@@ -320,198 +285,22 @@ impl Ip2LocationSource {
             archive.append(&chunk.map_err(request_error)?).await?;
         }
 
-        archive.file.flush().await?;
+        archive.flush().await?;
 
         Ok(checked_at)
     }
 }
 
-/// A `reqwest` error as text. The error itself is not passed on: `without_url` only takes the URL
-/// off the outermost error, and an error nested in it may name the URL that a redirect led to.
-fn request_error(error: reqwest::Error) -> BoxError {
-    let cause = if error.is_timeout() {
-        ": timed out"
-    } else if error.is_connect() {
-        ": could not connect"
-    } else {
-        ""
-    };
-
-    format!("{}{cause}", error.without_url()).into()
-}
-
-fn current_time_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or_default()
-}
-
-/// The archive as it is downloaded. No header is trusted to say how large it gets.
-struct LimitedFile {
-    file: File,
-    written: u64,
-    max_bytes: u64,
-}
-
-impl LimitedFile {
-    async fn append(&mut self, bytes: &[u8]) -> Result<(), BoxError> {
-        self.written += bytes.len() as u64;
-
-        if self.written > self.max_bytes {
-            return Err(format!(
-                "Refusing to download an archive of more than {} bytes",
-                self.max_bytes
-            )
-            .into());
-        }
-
-        self.file.write_all(bytes).await?;
-
-        Ok(())
-    }
-}
-
-/// The start of what a server sent in place of an archive, made fit for a log line: short,
-/// without control characters, and without the token in case the server echoes the request
+/// The start of what the server sent in place of an archive, made fit for a log line and without
+/// the token, as it is and as it is in the URL
 fn printable_message(body: &[u8], token: &str) -> String {
-    let is_cut_off = body.len() >= MESSAGE_WINDOW_BYTES;
-    let body = &body[..body.len().min(MESSAGE_WINDOW_BYTES)];
-    let mut message = String::from_utf8_lossy(body).into_owned();
-
-    for secret in [token, &percent_encode(token)] {
-        if secret.is_empty() {
-            continue;
-        }
-
-        message = message.replace(secret, "<redacted>");
-
-        // The cut may be in the middle of the token
-        let cut_off_secret = (1..secret.len())
-            .rev()
-            .filter(|&len| secret.is_char_boundary(len))
-            .find(|&len| message.ends_with(&secret[..len]));
-
-        if is_cut_off && let Some(len) = cut_off_secret {
-            message.truncate(message.len() - len);
-        }
-    }
-
-    let message: String = message
-        .split(|c: char| c.is_control() || c.is_whitespace())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(MESSAGE_MAX_CHARS)
-        .collect();
-
-    if message.is_empty() {
-        "nothing".to_string()
-    } else {
-        message
-    }
-}
-
-/// The UTC date of a Unix time as `YYYYMMDD`, `None` past the year 9999: version directories are
-/// compared as text, so the date always has eight digits
-fn utc_date(epoch_secs: u64) -> Option<String> {
-    // Days to a date of the Gregorian calendar, after Howard Hinnant's `civil_from_days`.
-    // The year starts in March here, so a leap day is the last day of a year.
-    let days = epoch_secs / 86_400 + 719_468;
-    let (era, day_of_era) = (days / 146_097, days % 146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_from_march = (5 * day_of_year + 2) / 153;
-
-    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
-    let month = if month_from_march < 10 {
-        month_from_march + 3
-    } else {
-        month_from_march - 9
-    };
-    let year = era * 400 + year_of_era + u64::from(month <= 2);
-
-    (year <= 9999).then(|| format!("{year:04}{month:02}{day:02}"))
+    download_utils::printable_message(body, &[token, &percent_encode(token)])
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MESSAGE_MAX_CHARS, MESSAGE_WINDOW_BYTES, printable_message, request_error, utc_date,
-    };
-    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-
-    /// The error of a request that is redirected to a URL with a token in it, where the redirect
-    /// is refused with an error that names that URL. `reqwest` does the same when it refuses to
-    /// go from https to http.
-    async fn refused_redirect_error() -> reqwest::Error {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(302).insert_header("location", "/storage?token=s3cret"),
-            )
-            .mount(&server)
-            .await;
-        let refuse = reqwest::redirect::Policy::custom(|attempt| {
-            let reason = format!("refused to follow to {}", attempt.url());
-            attempt.error(reason)
-        });
-
-        reqwest::Client::builder()
-            .redirect(refuse)
-            .build()
-            .unwrap()
-            .get(format!("{}/download?token=s3cret", server.uri()))
-            .send()
-            .await
-            .unwrap_err()
-    }
-
-    /// `without_url` takes the URL off the outermost error only
-    #[tokio::test]
-    async fn test_request_error_keeps_no_nested_error() {
-        let without_url = refused_redirect_error().await.without_url();
-
-        assert!(!without_url.to_string().contains("s3cret"));
-        assert!(format!("{without_url:?}").contains("s3cret"));
-
-        let error = request_error(refused_redirect_error().await);
-
-        assert_eq!(error.to_string(), "error following redirect");
-        assert!(!format!("{error:?}").contains("s3cret"), "{error:?}");
-        assert!(error.source().is_none());
-        assert!(!error.is::<reqwest::Error>());
-    }
-
-    #[test]
-    fn test_utc_date() {
-        for (epoch_secs, date) in [
-            (0, "19700101"),
-            (86_399, "19700101"),
-            (86_400, "19700102"),
-            (951_782_400, "20000229"),
-            (951_868_800, "20000301"),
-            (1_704_067_199, "20231231"),
-            (1_704_067_200, "20240101"),
-            (1_709_164_800, "20240229"),
-            (1_709_251_199, "20240229"),
-            (1_709_251_200, "20240301"),
-            (1_714_435_200, "20240430"),
-            (1_740_787_199, "20250228"),
-            (1_740_787_200, "20250301"),
-            (4_107_456_000, "21000228"),
-            (4_107_542_400, "21000301"),
-            (253_402_300_799, "99991231"),
-        ] {
-            assert_eq!(utc_date(epoch_secs).as_deref(), Some(date), "{epoch_secs}");
-        }
-
-        for epoch_secs in [253_402_300_800, u64::MAX / 2, u64::MAX] {
-            assert_eq!(utc_date(epoch_secs), None, "{epoch_secs}");
-        }
-    }
+    use super::{MESSAGE_WINDOW_BYTES, printable_message};
+    use crate::download_utils::MESSAGE_MAX_CHARS;
 
     #[test]
     fn test_printable_message() {
