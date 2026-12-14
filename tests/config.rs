@@ -1,6 +1,6 @@
 use atlas_rs::config::{
     Config, DEFAULT_DB_URL, DEFAULT_IP2LOCATION_DB_URL, Ip2LocationConfig, MaxmindConfig,
-    ProviderConfig,
+    ProviderConfig, UrlConfig,
 };
 use std::collections::HashMap;
 
@@ -29,6 +29,18 @@ fn ip2location(config: &Config) -> &Ip2LocationConfig {
 /// The configuration of `vars` with `DB_PROVIDER=ip2location`
 fn ip2location_config_from(vars: &[(&str, &str)]) -> Result<Config, String> {
     config_from(&[vars, &[("DB_PROVIDER", "ip2location")]].concat())
+}
+
+fn url(config: &Config) -> &UrlConfig {
+    match &config.provider {
+        ProviderConfig::Url(url) => url,
+        provider => panic!("not a URL: {provider:?}"),
+    }
+}
+
+/// The configuration of `vars` with `DB_PROVIDER=url`
+fn url_config_from(vars: &[(&str, &str)]) -> Result<Config, String> {
+    config_from(&[vars, &[("DB_PROVIDER", "url")]].concat())
 }
 
 /// Everything a configuration holds, the license key included
@@ -84,7 +96,9 @@ fn test_maxmind_is_the_default_provider() {
 #[test]
 fn test_rejects_unknown_provider() {
     for provider in [
-        "url",
+        "URL",
+        "url ",
+        "http",
         "MaxMind",
         "maxmind ",
         "IP2Location",
@@ -96,7 +110,8 @@ fn test_rejects_unknown_provider() {
         assert_eq!(
             err,
             format!(
-                "Invalid DB_PROVIDER value: {provider:?}, expected \"maxmind\" or \"ip2location\""
+                "Invalid DB_PROVIDER value: {provider:?}, \
+                 expected \"maxmind\", \"ip2location\" or \"url\""
             )
         );
     }
@@ -619,4 +634,420 @@ fn test_ip2location_debug_redacts_the_token() {
 
     assert!(!debug.contains("secret"), "{debug}");
     assert!(debug.contains("DB11LITEMMDB"), "{debug}");
+}
+
+const URL_VARS: [(&str, &str); 2] = [
+    ("DB_NAME", "dbip-country"),
+    (
+        "DB_DOWNLOAD_URL",
+        "https://download.example.com/dbip-country-lite.mmdb.gz",
+    ),
+];
+
+#[test]
+fn test_url_provider() {
+    let config = url_config_from(&URL_VARS).unwrap();
+    let url = url(&config);
+
+    assert_eq!(url.name, "dbip-country");
+    assert_eq!(
+        url.url,
+        "https://download.example.com/dbip-country-lite.mmdb.gz"
+    );
+    assert!(!url.allow_http);
+
+    // What is not the provider's is as it is for MaxMind
+    let maxmind = config_from(&[]).unwrap();
+
+    assert_eq!(config.db_path, maxmind.db_path);
+    assert_eq!(
+        config.db_remove_old_versions,
+        maxmind.db_remove_old_versions
+    );
+    assert_eq!(config.update_interval, maxmind.update_interval);
+    assert_eq!(config.host, maxmind.host);
+    assert_eq!(config.port, maxmind.port);
+    assert_eq!(config.swagger_ui_enabled, maxmind.swagger_ui_enabled);
+    assert_eq!(config.lookup_cache_max_age, maxmind.lookup_cache_max_age);
+
+    let config = url_config_from(&[URL_VARS[0], URL_VARS[1], ("DB_PATH", "/tmp/db")]).unwrap();
+
+    assert_eq!(config.db_path, "/tmp/db");
+}
+
+/// The URL is used as it is written, whatever it holds
+#[test]
+fn test_url_accepts_a_download_url() {
+    for download_url in [
+        "https://download.db-ip.com/free/dbip-country-lite-2026-12.mmdb.gz",
+        "https://example.com",
+        "https://example.com:8443/a/b/c.zip?token=s3cret&x=1#fragment",
+        "https://user:s3cret@example.com/db.tar.gz",
+        "HTTPS://EXAMPLE.COM/DB.BIN",
+        "https://[2001:db8::1]/db.mmdb",
+        "https://example.com/a b/{TOKEN}/{CODE}/{VARIANT}",
+        "http://localhost:8000/db.mmdb",
+        "http://127.0.0.1/db.mmdb",
+        "http://[::1]:8000/db.mmdb",
+    ] {
+        let config = url_config_from(&[URL_VARS[0], ("DB_DOWNLOAD_URL", download_url)]).unwrap();
+
+        assert_eq!(url(&config).url, download_url);
+    }
+}
+
+/// https only unless `DB_DOWNLOAD_ALLOW_HTTP` is set. The message does not quote the URL, which
+/// may hold a token.
+#[test]
+fn test_url_invalid_download_url_messages() {
+    for (download_url, message) in [
+        (
+            "http://mirror.example/s3cret/db.mmdb?token=s3cret",
+            "Invalid DB_DOWNLOAD_URL value: insecure URL scheme \"http\", \
+             use https or set DB_DOWNLOAD_ALLOW_HTTP=true",
+        ),
+        (
+            "ftp://mirror.example/s3cret/db.mmdb?token=s3cret",
+            "Invalid DB_DOWNLOAD_URL value: unsupported URL scheme \"ftp\", use https",
+        ),
+        (
+            "file:///s3cret/db.mmdb",
+            "Invalid DB_DOWNLOAD_URL value: unsupported URL scheme \"file\", use https",
+        ),
+        (
+            "s3cret",
+            "Invalid DB_DOWNLOAD_URL value: relative URL without a base",
+        ),
+        (
+            "/s3cret/db.mmdb",
+            "Invalid DB_DOWNLOAD_URL value: relative URL without a base",
+        ),
+        ("https://", "Invalid DB_DOWNLOAD_URL value: empty host"),
+        (
+            "https://example.com:s3cret/db.mmdb",
+            "Invalid DB_DOWNLOAD_URL value: invalid port number",
+        ),
+    ] {
+        // The variable of another provider allows nothing here
+        for allow_http in [
+            None,
+            Some(("DB_DOWNLOAD_ALLOW_HTTP", "false")),
+            Some(("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "true")),
+        ] {
+            let vars: Vec<_> = [
+                Some(URL_VARS[0]),
+                Some(("DB_DOWNLOAD_URL", download_url)),
+                allow_http,
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+
+            assert_eq!(url_config_from(&vars).err().unwrap(), message);
+        }
+    }
+}
+
+#[test]
+fn test_url_allow_http_lifts_the_https_requirement() {
+    let download_url = ("DB_DOWNLOAD_URL", "http://mirror.internal/db.mmdb.gz");
+    let allow_http = ("DB_DOWNLOAD_ALLOW_HTTP", "true");
+
+    let config = url_config_from(&[URL_VARS[0], download_url, allow_http]).unwrap();
+
+    assert!(url(&config).allow_http);
+    assert_eq!(url(&config).url, "http://mirror.internal/db.mmdb.gz");
+
+    // Other schemes stay rejected
+    assert_eq!(
+        url_config_from(&[
+            URL_VARS[0],
+            ("DB_DOWNLOAD_URL", "ftp://mirror.internal/db.mmdb.gz"),
+            allow_http,
+        ])
+        .err()
+        .unwrap(),
+        "Invalid DB_DOWNLOAD_URL value: unsupported URL scheme \"ftp\", use https"
+    );
+
+    assert_eq!(
+        url_config_from(&[URL_VARS[0], URL_VARS[1], ("DB_DOWNLOAD_ALLOW_HTTP", "yes")])
+            .err()
+            .unwrap(),
+        "Invalid DB_DOWNLOAD_ALLOW_HTTP value: \"yes\""
+    );
+
+    // Set to nothing, it is not set, as the other variables of this provider
+    let unset = ("DB_DOWNLOAD_ALLOW_HTTP", "");
+    let config = url_config_from(&[URL_VARS[0], URL_VARS[1], unset]).unwrap();
+
+    assert!(!url(&config).allow_http);
+    assert_eq!(
+        url_config_from(&[URL_VARS[0], download_url, unset])
+            .err()
+            .unwrap(),
+        "Invalid DB_DOWNLOAD_URL value: insecure URL scheme \"http\", use https or set \
+         DB_DOWNLOAD_ALLOW_HTTP=true"
+    );
+}
+
+/// Neither has a default: Atlas cannot guess what to download, or what to call it
+#[test]
+fn test_url_requires_a_name_and_a_download_url() {
+    for (vars, message) in [
+        (
+            vec![],
+            "DB_NAME env var not set, DB_PROVIDER=url requires it",
+        ),
+        (
+            vec![URL_VARS[1]],
+            "DB_NAME env var not set, DB_PROVIDER=url requires it",
+        ),
+        // A variable that is set to nothing is one that is not set
+        (
+            vec![URL_VARS[1], ("DB_NAME", "")],
+            "DB_NAME env var not set, DB_PROVIDER=url requires it",
+        ),
+        (
+            vec![URL_VARS[0]],
+            "DB_DOWNLOAD_URL env var not set, DB_PROVIDER=url requires it",
+        ),
+        (
+            vec![URL_VARS[0], ("DB_DOWNLOAD_URL", "")],
+            "DB_DOWNLOAD_URL env var not set, DB_PROVIDER=url requires it",
+        ),
+    ] {
+        assert_eq!(url_config_from(&vars).err().unwrap(), message);
+    }
+}
+
+/// The name is a directory name and a file name
+#[test]
+fn test_url_rejects_an_invalid_name() {
+    let longest = "a".repeat(64);
+    let too_long = "a".repeat(65);
+
+    for name in [
+        " ",
+        "geo db",
+        "geo_db",
+        "geo.db",
+        "geo/db",
+        "geo\\db",
+        "../geo",
+        "/geo",
+        ".",
+        "..",
+        ".staging",
+        "-geo",
+        "geo\n",
+        "geo\0",
+        "geo:db",
+        "g\u{e9}o",
+        "geo\u{ff11}",
+        too_long.as_str(),
+    ] {
+        let err = url_config_from(&[URL_VARS[1], ("DB_NAME", name)])
+            .err()
+            .unwrap();
+
+        assert_eq!(
+            err,
+            format!(
+                "Invalid DB_NAME value: {name:?}, a database name has at most 64 letters, \
+                 digits and hyphens and starts with a letter or a digit"
+            )
+        );
+    }
+
+    for name in [
+        "geo",
+        "dbip-country-lite",
+        "ipinfo-lite",
+        "1",
+        "2026-12",
+        "a-",
+        "a--b",
+        longest.as_str(),
+    ] {
+        let config = url_config_from(&[URL_VARS[1], ("DB_NAME", name)]).unwrap();
+
+        assert_eq!(url(&config).name, name);
+    }
+}
+
+/// A file system may not tell two spellings of a version directory apart, so there is one
+#[test]
+fn test_url_name_is_lower_case() {
+    for name in ["dbip-city", "DBIP-City", "DBIP-CITY"] {
+        let config = url_config_from(&[URL_VARS[1], ("DB_NAME", name)]).unwrap();
+
+        assert_eq!(url(&config).name, "dbip-city");
+    }
+}
+
+/// The first invalid variable is reported: the provider, then the name, then the URL, then the
+/// rest
+#[test]
+fn test_url_error_precedence() {
+    const PROVIDER: (&str, &str) = ("DB_PROVIDER", "url");
+    const INVALID_NAME: (&str, &str) = ("DB_NAME", "a/b");
+    const INVALID_URL: (&str, &str) = ("DB_DOWNLOAD_URL", "ftp://mirror/db.mmdb");
+    const INVALID_ALLOW_HTTP: (&str, &str) = ("DB_DOWNLOAD_ALLOW_HTTP", "yes");
+    const INVALID_PORT: (&str, &str) = ("PORT", "http");
+
+    for (vars, reported) in [
+        (vec![("DB_PROVIDER", "ur"), INVALID_NAME], "DB_PROVIDER"),
+        (
+            vec![PROVIDER, INVALID_URL, INVALID_ALLOW_HTTP, INVALID_NAME],
+            "DB_NAME",
+        ),
+        (
+            vec![
+                PROVIDER,
+                URL_VARS[0],
+                INVALID_PORT,
+                INVALID_URL,
+                INVALID_ALLOW_HTTP,
+            ],
+            "DB_DOWNLOAD_ALLOW_HTTP",
+        ),
+        (
+            vec![PROVIDER, URL_VARS[0], INVALID_PORT, INVALID_URL],
+            "DB_DOWNLOAD_URL",
+        ),
+        (
+            vec![PROVIDER, URL_VARS[0], URL_VARS[1], INVALID_PORT],
+            "PORT",
+        ),
+    ] {
+        let err = config_from(&vars).err().unwrap();
+
+        assert!(
+            err.starts_with(&format!("Invalid {reported} value: ")),
+            "{err}"
+        );
+    }
+}
+
+/// The variables of the URL provider are neither read nor validated for another provider, and
+/// the ones of another provider not for this one
+#[test]
+fn test_url_variables_are_only_read_for_the_url_provider() {
+    const INVALID_URL_VARS: [(&str, &str); 3] = [
+        ("DB_NAME", "../x"),
+        ("DB_DOWNLOAD_URL", "ftp://mirror/db.mmdb"),
+        ("DB_DOWNLOAD_ALLOW_HTTP", "yes"),
+    ];
+    const INVALID_OTHERS: [(&str, &str); 4] = [
+        ("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "yes"),
+        ("MAXMIND_DB_DOWNLOAD_URL", "ftp://mirror/{VARIANT}"),
+        ("IP2LOCATION_DB_CODE", "../x"),
+        ("IP2LOCATION_DB_DOWNLOAD_URL", "ftp://mirror/{CODE}"),
+    ];
+
+    for provider in [None, Some(("DB_PROVIDER", "maxmind"))] {
+        let vars: Vec<_> = INVALID_URL_VARS.into_iter().chain(provider).collect();
+        let config = config_from(&vars).unwrap();
+
+        assert_eq!(fields(&config), fields(&config_from(&[]).unwrap()));
+
+        // What MaxMind reports is not changed by them either
+        let vars: Vec<_> = [("MAXMIND_DB_DOWNLOAD_URL", "http://mirror.example/{VARIANT}")]
+            .into_iter()
+            .chain(INVALID_URL_VARS)
+            .chain([("DB_DOWNLOAD_ALLOW_HTTP", "true")])
+            .chain(provider)
+            .collect();
+
+        assert_eq!(
+            config_from(&vars).err().unwrap(),
+            "Invalid MAXMIND_DB_DOWNLOAD_URL value: insecure URL scheme \"http\", \
+             use https or set MAXMIND_DB_DOWNLOAD_ALLOW_HTTP=true"
+        );
+    }
+
+    let config = ip2location_config_from(&INVALID_URL_VARS).unwrap();
+
+    assert_eq!(
+        format!("{config:?}"),
+        format!("{:?}", ip2location_config_from(&[]).unwrap())
+    );
+    assert_eq!(
+        ip2location_config_from(&[
+            (
+                "IP2LOCATION_DB_DOWNLOAD_URL",
+                "http://mirror.example/{CODE}"
+            ),
+            ("DB_DOWNLOAD_ALLOW_HTTP", "true"),
+        ])
+        .err()
+        .unwrap(),
+        "Invalid IP2LOCATION_DB_DOWNLOAD_URL value: insecure URL scheme \"http\", use https"
+    );
+
+    let vars: Vec<_> = URL_VARS.into_iter().chain(INVALID_OTHERS).collect();
+    let config = url_config_from(&vars).unwrap();
+
+    assert_eq!(url(&config).name, "dbip-country");
+
+    for var in INVALID_URL_VARS {
+        assert!(url_config_from(&[URL_VARS[0], URL_VARS[1], var]).is_err());
+    }
+}
+
+/// Of the URL, only the scheme, the host and the port are printed: a token may be anywhere else
+/// in it
+#[test]
+fn test_url_debug_does_not_print_the_url() {
+    for (download_url, printed) in [
+        (
+            "https://download.example.com/s3cret/db.mmdb.gz?token=s3cret#s3cret",
+            "https://download.example.com/<redacted>",
+        ),
+        (
+            "https://s3cret:s3cret@download.example.com:8443/db.mmdb",
+            "https://download.example.com:8443/<redacted>",
+        ),
+        (
+            "http://localhost:8000/s3cret",
+            "http://localhost:8000/<redacted>",
+        ),
+        (
+            "https://download.example.com",
+            "https://download.example.com/<redacted>",
+        ),
+    ] {
+        let config =
+            url_config_from(&[("DB_NAME", "Geo-DB"), ("DB_DOWNLOAD_URL", download_url)]).unwrap();
+
+        for debug in [format!("{config:?}"), format!("{:#?}", url(&config))] {
+            assert!(debug.contains(printed), "{debug}");
+            assert!(debug.contains("geo-db"), "{debug}");
+            assert!(!debug.contains("s3cret"), "{debug}");
+            assert!(!debug.contains("token"), "{debug}");
+            assert!(!debug.contains("db.mmdb"), "{debug}");
+        }
+    }
+
+    // A configuration that was not built from the environment may hold anything as its URL
+    for download_url in [
+        "s3cret",
+        "s3cret:s3cret",
+        "s3cret://download.example.com/db.mmdb",
+        "ftp://s3cret.example.com/db.mmdb",
+        "https://",
+        "",
+    ] {
+        let config = UrlConfig {
+            name: "geo-db".to_string(),
+            url: download_url.to_string(),
+            allow_http: false,
+        };
+        let debug = format!("{config:?}");
+
+        assert!(debug.contains("url: \"<redacted>\""), "{debug}");
+        assert!(!debug.contains("s3cret"), "{debug}");
+        assert!(!debug.contains("example"), "{debug}");
+    }
 }

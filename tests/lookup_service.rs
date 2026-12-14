@@ -516,6 +516,7 @@ async fn test_raw_lookup_errors() {
     assert_error_code("/geoip/lookup/raw/nope", "INVALID_IP").await;
     assert_error_code("/geoip/lookup/Raw/1.1.1.1", "INVALID_LOOKUP_TYPE").await;
 }
+<<<<<<< 6a0cdc6
 
 /// A service over the BIN file `file`, installed the way the IP2Location source installs the
 /// package `code`
@@ -682,3 +683,5 @@ async fn test_bin_lookup_errors() {
         assert_eq!(resp["error"]["code"], code, "{uri}: {resp}");
     }
 }
+=======
+>>>>>>> origin/main

@@ -21,7 +21,11 @@ const DECODER_RECORD: &str = r#"{"array":[1,2,3],"boolean":true,"bytes":[0,0,0,4
 const LOW_IP: &str = "1.0.0.1";
 const HIGH_IP: &str = "200.0.0.1";
 
+<<<<<<< 6a0cdc6
 const LOOKUP_TYPES: [(&str, LookupType); 11] = [
+=======
+const LOOKUP_TYPES: [(&str, LookupType); 9] = [
+>>>>>>> origin/main
     ("anonymous_ip", LookupType::AnonymousIp),
     ("asn", LookupType::Asn),
     ("city", LookupType::City),
@@ -88,6 +92,7 @@ fn test_lookup_type_from_str() {
         assert_eq!(name.parse(), Ok(lookup_type), "{name}");
     }
 
+<<<<<<< 6a0cdc6
     for name in [
         "",
         "City",
@@ -101,6 +106,9 @@ fn test_lookup_type_from_str() {
         "ip2proxies",
         "bin",
     ] {
+=======
+    for name in ["", "City", "city ", "cities", "Raw", "raw "] {
+>>>>>>> origin/main
         assert!(name.parse::<LookupType>().is_err(), "{name:?}");
     }
 

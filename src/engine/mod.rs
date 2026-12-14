@@ -9,9 +9,12 @@ use std::{error::Error, fmt, io::Write, net::IpAddr, path::Path, str::FromStr};
 
 pub(crate) const MMDB_EXT: &str = "mmdb";
 
+<<<<<<< 6a0cdc6
 /// IP2Location's own database format
 pub(crate) const BIN_EXT: &str = "bin";
 
+=======
+>>>>>>> origin/main
 /// The longest record that is written, as JSON. The largest record of a GeoLite2-City database has
 /// 1824 bytes, so this only stops a database that is built to answer with a huge body.
 pub const MAX_RECORD_BYTES: usize = 64 * 1024;

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
-use atlas_rs::config::{Ip2LocationConfig, MaxmindConfig};
-use atlas_rs::source::{Ip2LocationSource, MaxmindSource, Source};
+use atlas_rs::config::{Ip2LocationConfig, MaxmindConfig, UrlConfig};
+use atlas_rs::source::{Ip2LocationSource, MaxmindSource, Source, UrlSource};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use std::io::Write;
@@ -14,7 +14,10 @@ pub const LICENSE_KEY: &str = "secret";
 
 /// The build time of `city_mmdb()`, 2024-01-08
 pub const CITY_BUILD_EPOCH: u32 = 1_704_728_164;
+<<<<<<< 6a0cdc6
 pub const IP2LOCATION_TOKEN: &str = "t0kenS3cret";
+=======
+>>>>>>> origin/main
 
 pub fn test_data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests-data")
@@ -57,6 +60,37 @@ pub fn raw_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
     }
 
     builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// Builds a tar archive of entries with the given raw (unvalidated) names and types. What is
+/// given as the contents of a link is the name it points to.
+pub fn tar_archive(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+
+    for (name, entry_type, contents) in entries {
+        let is_link = entry_type.is_symlink() || entry_type.is_hard_link();
+        let data: &[u8] = if is_link { &[] } else { contents };
+
+        let mut header = tar::Header::new_gnu();
+        let raw_header = header.as_old_mut();
+        raw_header.name[..name.len()].copy_from_slice(name.as_bytes());
+        if is_link {
+            raw_header.linkname[..contents.len()].copy_from_slice(contents);
+        }
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(*entry_type);
+        header.set_cksum();
+        builder.append(&header, data).unwrap();
+    }
+
+    builder.into_inner().unwrap()
+}
+
+pub fn gzip(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
 }
 
 pub fn city_mmdb() -> Vec<u8> {
@@ -122,6 +156,19 @@ pub fn ip2location_config(code: &str, server_uri: &str) -> Ip2LocationConfig {
 /// The IP2Location source of the package `code` that downloads from `server_uri`
 pub fn ip2location_source(code: &str, server_uri: &str) -> Source {
     Source::Ip2Location(Ip2LocationSource::new(ip2location_config(code, server_uri)))
+}
+
+pub fn url_config(name: &str, url: &str) -> UrlConfig {
+    UrlConfig {
+        name: name.to_string(),
+        url: url.to_string(),
+        allow_http: false,
+    }
+}
+
+/// The URL source that downloads the database `name` from `url`
+pub fn url_source(name: &str, url: &str) -> Source {
+    Source::Url(UrlSource::new(url_config(name, url)))
 }
 
 pub fn maxmind_config(variant: &str, server_uri: &str) -> MaxmindConfig {
@@ -290,6 +337,7 @@ pub fn mmdb_of_two_records(low: &[u8], high: &[u8]) -> Vec<u8> {
     ]
     .concat()
 }
+<<<<<<< 6a0cdc6
 
 /// IP2Location's BIN format, written from its description and not from the reader's code: a
 /// header of 64 bytes, an index for each address family, the IPv4 rows, the IPv6 rows and the
@@ -608,3 +656,5 @@ pub mod bin {
         u32::from_le_bytes(file[offset..offset + 4].try_into().unwrap())
     }
 }
+=======
+>>>>>>> origin/main
