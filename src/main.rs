@@ -3,6 +3,7 @@ use std::io::{Error, ErrorKind, Result};
 use atlas_rs::api_docs;
 use atlas_rs::config::Config;
 use atlas_rs::services::lookup::LookupSettings;
+use atlas_rs::source::Source;
 use tokio::io::AsyncWriteExt;
 
 const SPEC_FILENAME: &str = "openapi-spec.json";
@@ -15,11 +16,10 @@ async fn main() -> Result<()> {
         Some("server") | None => {
             let config = load_config()?;
 
-            // Load or Initialize MaxMind database
-            let maxmind_db_arc = atlas_rs::init_db(
+            // Load or initialize the database
+            let database = atlas_rs::init_db(
                 &config.db_path,
-                &config.db_variant,
-                config.download,
+                Source::from(config.provider),
                 config.db_remove_old_versions,
             )
             .await
@@ -29,10 +29,10 @@ async fn main() -> Result<()> {
 
             tokio::select! {
                 // Start Database Updater Daemon
-                _ = atlas_rs::start_db_refresher(maxmind_db_arc.clone(), config.update_interval) => {}
+                _ = atlas_rs::start_db_refresher(database.clone(), config.update_interval) => {}
                 // Start Server
                 _ = atlas_rs::start_server(
-                    maxmind_db_arc,
+                    database,
                     &config.host,
                     config.port,
                     config.swagger_ui_enabled,
@@ -47,8 +47,7 @@ async fn main() -> Result<()> {
 
             atlas_rs::init_db(
                 &config.db_path,
-                &config.db_variant,
-                config.download,
+                Source::from(config.provider),
                 config.db_remove_old_versions,
             )
             .await

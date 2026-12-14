@@ -1,38 +1,39 @@
 pub mod api_docs;
 pub mod config;
+pub mod database;
 pub mod db_refresher;
 pub mod download_utils;
-pub mod maxmind_db;
+pub mod engine;
 pub mod models;
 pub mod network_utils;
 pub mod services;
+pub mod source;
 
 use std::error::Error;
 
 use actix_web::{App, HttpServer, web};
-use config::DownloadConfig;
-use maxmind_db::MaxmindDB;
+use database::Database;
 use services::lookup::LookupSettings;
+use source::Source;
 use utoipa_swagger_ui::SwaggerUi;
 
 pub type BoxError = Box<dyn Error + Send + Sync>;
 
 pub async fn init_db(
     db_path: &str,
-    db_variant: &str,
-    download: DownloadConfig,
+    source: Source,
     remove_old_versions: bool,
-) -> Result<web::Data<MaxmindDB>, BoxError> {
-    let maxmind_db = MaxmindDB::init(db_variant, db_path, download, remove_old_versions).await?;
+) -> Result<web::Data<Database>, BoxError> {
+    let database = Database::init(source, db_path, remove_old_versions).await?;
 
-    Ok(web::Data::new(maxmind_db))
+    Ok(web::Data::new(database))
 }
 
-pub async fn start_db_refresher(maxmind_db_arc: web::Data<MaxmindDB>, update_interval: u64) {
-    db_refresher::start_db_update_daemon(maxmind_db_arc, update_interval).await;
+pub async fn start_db_refresher(database: web::Data<Database>, update_interval: u64) {
+    db_refresher::start_db_update_daemon(database, update_interval).await;
 }
 
-/// Registers all routes. `MaxmindDB` and `LookupSettings` app data must be added separately.
+/// Registers all routes. `Database` and `LookupSettings` app data must be added separately.
 pub fn configure_app(swagger_ui_enabled: bool) -> impl FnOnce(&mut web::ServiceConfig) {
     move |cfg| {
         cfg.service(services::lookup::handle)
@@ -49,7 +50,7 @@ pub fn configure_app(swagger_ui_enabled: bool) -> impl FnOnce(&mut web::ServiceC
 }
 
 pub async fn start_server(
-    maxmind_db_arc: web::Data<MaxmindDB>,
+    database: web::Data<Database>,
     host: &str,
     port: u16,
     swagger_ui_enabled: bool,
@@ -58,7 +59,7 @@ pub async fn start_server(
     // Start HTTP Server
     HttpServer::new(move || {
         App::new()
-            .app_data(maxmind_db_arc.clone())
+            .app_data(database.clone())
             .app_data(web::Data::new(lookup_settings))
             .configure(configure_app(swagger_ui_enabled))
     })
