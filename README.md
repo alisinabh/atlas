@@ -61,21 +61,32 @@ default, and the quick start above uses it.
 | Provider | `DB_PROVIDER` | What you need | Variables | Lookup types |
 |---|---|---|---|---|
 | [MaxMind](https://www.maxmind.com) | `maxmind` (the default) | A MaxMind account. GeoLite2 databases are free. | `MAXMIND_ACCOUNT_ID`, `MAXMIND_LICENSE_KEY`, `MAXMIND_DB_VARIANT` | The one that matches the edition, see [API](#api), and `raw` |
-| [IP2Location](https://www.ip2location.com) | `ip2location` | An IP2Location account and its download token. [LITE](https://lite.ip2location.com) packages are free. | `IP2LOCATION_TOKEN`, `IP2LOCATION_DB_CODE` | Packages in MMDB format only. Expected: `city` and `country` for `DB9LITEMMDB` and `DB11LITEMMDB`, `country` for `DB1LITEMMDB`. `raw` for any of them. |
+| [IP2Location](https://www.ip2location.com) | `ip2location` | An IP2Location account and its download token. [LITE](https://lite.ip2location.com) packages are free. | `IP2LOCATION_TOKEN`, `IP2LOCATION_DB_CODE` | Packages in MMDB format only: `city` and `country` for `DB11LITEMMDB`, `country` for `DB1LITEMMDB`. `raw` for any of them. |
 
 Every variable is described under [Configuration](#configuration).
 
 IP2Location support is not in a release yet: until a release includes it, use the `main` image tag,
 see [Choosing an image version](#choosing-an-image-version). It has not been tried against the real
-service with a valid token yet; only its answer to an invalid token is confirmed. So the lookup types
-in the table follow from the layout that IP2Location's converter is expected to write, and are not
-confirmed with the distributed files.
+service with a valid token yet; only its answer to an invalid token is confirmed. The lookup types
+in the table follow from what IP2Location has stated about the files of `DB1LITEMMDB` and
+`DB11LITEMMDB`: they use the GeoLite2 country and city record layout and hold IPv4 and IPv6
+addresses. Atlas itself has not been run against a real download yet, and its tests use files that
+it builds itself.
 
 ### Database licences
 
-Whoever operates Atlas with a free database has to follow that database's licence. IP2Location LITE
-requires attribution, see its terms at https://lite.ip2location.com. For MaxMind's GeoLite2
-databases, see the [GeoLite2 page](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data).
+Whoever operates Atlas with a free database has to follow that database's licence.
+
+The IP2Location LITE packages in MMDB format, DB1 and DB11, are released under Creative Commons
+Attribution-ShareAlike 4.0 (CC BY-SA 4.0), which requires attribution. IP2Location asks for this
+sentence, with the name of your product in it:
+
+> [Product Name] uses the IP2Location LITE database for [IP geolocation](https://www.ip2location.com).
+
+See [IP2Location's terms of use](https://lite.ip2location.com/terms-of-use).
+
+For MaxMind's GeoLite2 databases, see the
+[GeoLite2 page](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data).
 
 ## API
 
@@ -260,11 +271,12 @@ The credentials are not needed while a usable database is already in `DB_PATH`, 
 never updated.
 
 With `DB_PROVIDER=ip2location`, Atlas serves the IP2Location LITE packages in MMDB format:
-`DB1LITEMMDB`, `DB9LITEMMDB` and `DB11LITEMMDB`. IP2Location's converter writes MMDB files in the
-GeoLite2 layout, so `DB1LITEMMDB` is expected to be answered by the `country` lookup type and
-`DB9LITEMMDB` and `DB11LITEMMDB` by `city` and `country`. This has not been confirmed with the
-distributed files yet. Packages in IP2Location's BIN format, such as `DB11LITEBIN` and the IP2Proxy
-packages, are not supported yet: Atlas does not start with such a code.
+`DB1LITEMMDB` and `DB11LITEMMDB`. Other LITE packages, such as DB9, are not offered in MMDB format.
+According to IP2Location, both files use the GeoLite2 country and city record layout and hold IPv4
+and IPv6 addresses, so `DB1LITEMMDB` is answered by the `country` lookup type and `DB11LITEMMDB` by
+`city` and `country`. Atlas has not been run against a real download yet. Packages in IP2Location's
+BIN format, such as `DB11LITEBIN` and the IP2Proxy packages, are not supported yet: Atlas does not
+start with such a code.
 
 According to [IP2Location's FAQ](https://lite.ip2location.com/faq), the LITE packages are updated on
 the 1st and the 15th of a month. Atlas only learns the version of a package by downloading the whole
