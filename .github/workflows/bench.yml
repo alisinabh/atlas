@@ -1,0 +1,107 @@
+# Benchmarks a pull request against main while it carries the `bench` label:
+# when the label is added, and on every push after that. Both sides are built
+# from their own checkout and run in turns by the pull request's copy of
+# benches/compare.py, which runs locally too. The report goes to the job
+# summary and to one comment on the pull request, which later runs update.
+
+name: Benchmark
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+
+permissions:
+  contents: read
+
+# A push cancels the run for the previous one. Runs that do not benchmark, such
+# as for another label, get a group of their own, so they cancel nothing.
+concurrency:
+  group: bench-${{ github.event.pull_request.number }}-${{ ((github.event.action == 'labeled' && github.event.label.name == 'bench') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench'))) && 'run' || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: Benchmark against main
+    # The same condition as in the concurrency group
+    if: (github.event.action == 'labeled' && github.event.label.name == 'bench') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      report: ${{ steps.compare.outputs.report }}
+    steps:
+      # The head of the pull request, not the merge commit a pull_request run
+      # checks out by default, which for a stacked pull request also holds the
+      # changes of its base branch.
+      - name: Check out the pull request
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+
+      - name: Check out main
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: main
+          persist-credentials: false
+
+      # The two LTO builds take about 4 minutes, as the second one reuses the
+      # dependencies of the first. Then every benchmark takes about 5 s per side
+      # and round: under 2 minutes for 2 benchmarks in 5 rounds.
+      - name: Benchmark main and the pull request in turns
+        id: compare
+        run: |
+          status=0
+          python3 pr/benches/compare.py --main main --pr pr \
+            --work-dir "$RUNNER_TEMP/bench" --report "$RUNNER_TEMP/bench-report.md" \
+            --rounds 5 --warm-up-time 1 --measurement-time 3 --threshold 5 || status=$?
+
+          cat "$RUNNER_TEMP/bench-report.md" >> "$GITHUB_STEP_SUMMARY"
+
+          delimiter="report-$(openssl rand -hex 16)"
+          {
+            echo "report<<$delimiter"
+            cat "$RUNNER_TEMP/bench-report.md"
+            echo "$delimiter"
+            echo "status=$status"
+          } >> "$GITHUB_OUTPUT"
+
+      # A step of its own, so the report above is an output even when this fails
+      - name: Fail if a side could not be benchmarked
+        if: steps.compare.outputs.status != '0'
+        run: |
+          echo "::error::The benchmarks failed to build or run, see the job summary"
+          exit 1
+
+  # A job of its own, so the token that can write to the pull request is not
+  # around while the pull request and its dependencies build and run. A pull
+  # request from a fork gets a read-only token: the comment then fails with a
+  # warning only, and the report is in the job summary of the job above.
+  comment:
+    name: Comment on the pull request
+    needs:
+      - bench
+    if: ${{ !cancelled() && needs.bench.outputs.report != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out the comment script
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Create or update the comment
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPORT: ${{ needs.bench.outputs.report }}
+        run: |
+          printf '%s\n' "$REPORT" > "$RUNNER_TEMP/bench-report.md"
+          python3 .github/scripts/bench_comment.py --repo "$GITHUB_REPOSITORY" \
+            --pr "$PR_NUMBER" --body-file "$RUNNER_TEMP/bench-report.md"
