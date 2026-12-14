@@ -1,7 +1,8 @@
-use super::Fetched;
+use super::{Fetched, last_check};
 use crate::{
     BoxError,
     config::{Ip2LocationConfig, normalize_package_code, percent_encode, validate_package_code},
+    database::Database,
     download_utils::{
         BIN_EXT, CONNECT_TIMEOUT, READ_TIMEOUT, ZIP_SIGNATURE, extract_db_from_zip,
         validate_download_url,
@@ -116,6 +117,17 @@ impl Ip2LocationSource {
         MIN_FETCH_INTERVAL_SECS
     }
 
+    /// How long ago the server was last asked for this package, as `version_dir` holds it. None
+    /// if it holds no time that can be used, also one that is ahead of the clock: the clock was
+    /// set back since, and such a time would hold updates back for as long as it is ahead.
+    pub async fn last_fetch_age(&self, version_dir: &Path) -> Option<Duration> {
+        let checked_at = last_check::read(version_dir).await?;
+
+        current_time_unix()
+            .checked_sub(checked_at)
+            .map(Duration::from_secs)
+    }
+
     /// The whole archive is downloaded before an installed version is noticed
     pub async fn fetch(
         &self,
@@ -132,8 +144,19 @@ impl Ip2LocationSource {
             .filter(|token| !token.is_empty())
             .ok_or("IP2LOCATION_TOKEN env var not set")?;
 
+        // The version that a restart loads, if this is an update of it
+        let installed_dir = match versions_path {
+            Some(versions_path) => Database::latest_version(self.name(), versions_path)
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+
         let archive_path = staging_path.join(ARCHIVE_FILE);
-        self.download(token, &archive_path).await?;
+        let checked_at = self
+            .download(token, &archive_path, installed_dir.as_deref())
+            .await?;
 
         let unversioned_dir = staging_path.join(UNVERSIONED_DIR);
         tokio::fs::create_dir(&unversioned_dir).await?;
@@ -169,6 +192,9 @@ impl Ip2LocationSource {
             return Ok(None);
         }
 
+        // The new version is the one that a restart loads from now on
+        store_check_time(&unversioned_dir, checked_at).await;
+
         let staged_db_path = staging_path.join(&version_dir);
         tokio::fs::rename(&unversioned_dir, &staged_db_path).await?;
 
@@ -178,13 +204,22 @@ impl Ip2LocationSource {
         }))
     }
 
-    /// Saves the archive in `archive_path`.
+    /// Saves the archive in `archive_path` and returns the time at which the server was asked
+    /// for it. That time is stored in `installed_dir` before the request is sent, so a download
+    /// that fails or that ends the process is not repeated by a restart within
+    /// `MIN_FETCH_INTERVAL_SECS`. An attempt that does not get as far as the request, for
+    /// example without a token, stores nothing.
     ///
     /// The URL holds the token. It is never printed, and no `reqwest` error is passed on.
-    async fn download(&self, token: &str, archive_path: &Path) -> Result<(), BoxError> {
+    async fn download(
+        &self,
+        token: &str,
+        archive_path: &Path,
+        installed_dir: Option<&Path>,
+    ) -> Result<u64, BoxError> {
         let url = validate_download_url(&self.config.download_url(token), false, None)?;
 
-        let response = reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             // An https download must not be redirected to plain http
             .https_only(url.scheme() == "https")
             // The download is redirected to a storage host, which must not learn the token
@@ -193,11 +228,15 @@ impl Ip2LocationSource {
             .read_timeout(READ_TIMEOUT)
             .timeout(self.download_timeout)
             .build()
-            .map_err(request_error)?
-            .get(url)
-            .send()
-            .await
             .map_err(request_error)?;
+
+        let checked_at = current_time_unix();
+
+        if let Some(installed_dir) = installed_dir {
+            store_check_time(installed_dir, checked_at).await;
+        }
+
+        let response = client.get(url).send().await.map_err(request_error)?;
 
         // IP2Location answers the code of a package that it does not have with its 404 page
         if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -250,7 +289,18 @@ impl Ip2LocationSource {
 
         archive.file.flush().await?;
 
-        Ok(())
+        Ok(checked_at)
+    }
+}
+
+/// Stores the time of an update check in a version directory. A failure is only reported: the
+/// next restart then asks the server again, and an update is never held back by it.
+async fn store_check_time(version_dir: &Path, checked_at: u64) {
+    if let Err(reason) = last_check::write(version_dir, checked_at).await {
+        println!(
+            "Failed to store the time of the update check in {}: {reason}",
+            version_dir.display()
+        );
     }
 }
 

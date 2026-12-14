@@ -1,4 +1,5 @@
 mod ip2location;
+mod last_check;
 mod maxmind;
 
 pub use ip2location::{Ip2LocationSource, MAX_DATABASE_BYTES};
@@ -6,6 +7,7 @@ pub use maxmind::MaxmindSource;
 
 use crate::{BoxError, config::ProviderConfig};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Where a database comes from: how it is downloaded, unpacked and versioned.
 ///
@@ -58,6 +60,17 @@ impl Source {
         match self {
             Self::Maxmind(_) => 0,
             Self::Ip2Location(source) => source.min_fetch_interval_secs(),
+        }
+    }
+
+    /// How long ago the server was last asked for a database, if `version_dir`, the version
+    /// that is loaded at startup, holds that time. `min_fetch_interval_secs` then counts from
+    /// it, so a restart does not ask again at once. A provider whose check is not a counted
+    /// download keeps no such time.
+    pub async fn last_fetch_age(&self, version_dir: &Path) -> Option<Duration> {
+        match self {
+            Self::Maxmind(_) => None,
+            Self::Ip2Location(source) => source.last_fetch_age(version_dir).await,
         }
     }
 

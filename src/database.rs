@@ -23,8 +23,35 @@ pub struct Database {
     base_path: PathBuf,
     remove_old_versions: bool,
     /// When the source was last asked for a database, see `Source::min_fetch_interval_secs`.
-    /// Not kept across a restart.
-    last_fetch_attempt: Mutex<Option<Instant>>,
+    /// After a restart it is what the source kept of it, see `Source::last_fetch_age`.
+    last_fetch_attempt: Mutex<Option<FetchAttempt>>,
+}
+
+/// A time at which the source was asked for a database
+#[derive(Debug, Clone, Copy)]
+struct FetchAttempt {
+    /// When it was noted here
+    noted_at: Instant,
+    /// How long ago the source had been asked by then: no time, unless it was asked before a
+    /// restart
+    age: Duration,
+}
+
+impl FetchAttempt {
+    fn now() -> Self {
+        Self::aged(Duration::ZERO)
+    }
+
+    fn aged(age: Duration) -> Self {
+        Self {
+            noted_at: Instant::now(),
+            age,
+        }
+    }
+
+    fn elapsed(&self, now: Instant) -> Duration {
+        now.duration_since(self.noted_at).saturating_add(self.age)
+    }
 }
 
 #[derive(Debug)]
@@ -44,19 +71,26 @@ impl Database {
         tokio::fs::create_dir_all(&base_path).await?;
 
         // Startup fetches whenever there is nothing to serve. What it fetched counts as an
-        // attempt, so the first update does not download the same archive again.
-        let mut last_fetch_attempt = None;
+        // attempt, so the first update does not download the same archive again. So does what
+        // the source says it asked for before the restart.
+        let last_fetch_attempt;
 
         let inner_db = match Self::latest_version(source.name(), &base_path).await? {
             Some(db_path) => {
                 match LoadedDatabase::load_async(db_path.clone(), source.db_file(&db_path)).await {
-                    Ok(db) => db,
+                    Ok(db) => {
+                        last_fetch_attempt = source
+                            .last_fetch_age(&db_path)
+                            .await
+                            .map(FetchAttempt::aged);
+                        db
+                    }
                     Err(load_error) => {
                         println!(
                             "Failed to load database at {}: {load_error}. Fetching a replacement...",
                             db_path.display()
                         );
-                        last_fetch_attempt = Some(Instant::now());
+                        last_fetch_attempt = Some(FetchAttempt::now());
                         // The broken database is only removed once its replacement is in place
                         Self::fetch_latest_db(&source, &base_path, Some(&db_path))
                             .await
@@ -73,7 +107,7 @@ impl Database {
             }
             None => {
                 println!("No database found! Fetching latest from upstream...");
-                last_fetch_attempt = Some(Instant::now());
+                last_fetch_attempt = Some(FetchAttempt::now());
                 // Nothing is loaded, so a database that is said to be installed is of no use
                 Self::fetch_latest_db(&source, &base_path, None)
                     .await?
@@ -105,13 +139,13 @@ impl Database {
         let now = Instant::now();
 
         if let Some(last_attempt) = *last_attempt
-            && let Some(left) = min_interval.checked_sub(now.duration_since(last_attempt))
+            && let Some(left) = min_interval.checked_sub(last_attempt.elapsed(now))
             && !left.is_zero()
         {
             return Err(left);
         }
 
-        *last_attempt = Some(now);
+        *last_attempt = Some(FetchAttempt::now());
 
         Ok(())
     }

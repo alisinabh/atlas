@@ -312,6 +312,48 @@ async fn test_init_downloads_into_missing_dir() {
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
 }
 
+/// The time of a check is only kept by a source whose checks are counted downloads. A MaxMind
+/// version directory holds what the archive holds, and a file that says when the server was
+/// last asked does not hold an update back.
+#[tokio::test]
+async fn test_maxmind_keeps_no_time_of_its_checks() {
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(NEW_DIR);
+    let server = server_with(
+        common::archive_response(NEW_DIR, make_archive(NEW_DIR, CITY_VARIANT, &city_mmdb())),
+        3,
+    )
+    .await;
+
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    db.update_db(0).await.unwrap();
+
+    assert_eq!(dir_names(dir.path()), vec![NEW_DIR]);
+    assert_eq!(dir_names(&version_dir), vec![CITY_FILE]);
+    drop(db);
+
+    // As IP2Location's source writes it, for a check a moment ago
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let check_file = format!("checked-at: {now}\n");
+    std::fs::write(version_dir.join("last-check"), &check_file).unwrap();
+
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    db.update_db(0).await.unwrap();
+
+    assert_eq!(dir_names(&version_dir), vec![CITY_FILE, "last-check"]);
+    assert_eq!(
+        std::fs::read_to_string(version_dir.join("last-check")).unwrap(),
+        check_file
+    );
+}
+
 /// A staging directory that a killed process left behind is not in the way, and none is left
 /// whether the download succeeds or not
 #[tokio::test]

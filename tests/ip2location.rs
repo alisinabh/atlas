@@ -21,6 +21,8 @@ const CODE: &str = "DB11LITEMMDB";
 /// `CODE` and the build date of `city_mmdb()`
 const VERSION_DIR: &str = "DB11LITEMMDB_20240108";
 const DB_FILE: &str = "DB11LITEMMDB.mmdb";
+/// Holds the time at which the server was last asked, next to the database
+const CHECK_FILE: &str = "last-check";
 /// A name as the archive may give it, it is not the one the database is stored under
 const ARCHIVE_DB_NAME: &str = "IP2LOCATION-LITE-DB11.MMDB";
 const DAY_SECS: u64 = 24 * 60 * 60;
@@ -304,7 +306,10 @@ async fn test_fetch_leaves_the_version_dir_in_staging() {
     assert_eq!(std::fs::read(&fetched.db_file).unwrap(), city_mmdb());
     // The archive and the other files in it are gone, and installing is not up to the source
     assert_eq!(dir_names(&staging), vec![VERSION_DIR]);
-    assert_eq!(dir_names(&staging.join(VERSION_DIR)), vec![DB_FILE]);
+    assert_eq!(
+        dir_names(&staging.join(VERSION_DIR)),
+        vec![DB_FILE, CHECK_FILE]
+    );
     assert_eq!(dir_names(versions.path()), vec![".staging"]);
 }
 
@@ -350,7 +355,10 @@ async fn test_init_installs_and_serves_the_database() {
     assert_eq!(db.current().base_path, dir.path().join(VERSION_DIR));
     assert_eq!(db.current().build_epoch(), u64::from(CITY_BUILD_EPOCH));
     assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
-    assert_eq!(dir_names(&dir.path().join(VERSION_DIR)), vec![DB_FILE]);
+    assert_eq!(
+        dir_names(&dir.path().join(VERSION_DIR)),
+        vec![DB_FILE, CHECK_FILE]
+    );
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
 }
 
@@ -734,7 +742,10 @@ async fn test_the_code_is_used_in_upper_case() {
 
         assert_eq!(db.current().base_path, dir.path().join(VERSION_DIR));
         assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
-        assert_eq!(dir_names(&dir.path().join(VERSION_DIR)), vec![DB_FILE]);
+        assert_eq!(
+            dir_names(&dir.path().join(VERSION_DIR)),
+            vec![DB_FILE, CHECK_FILE]
+        );
     }
 }
 
@@ -1071,10 +1082,13 @@ async fn test_fetch_of_an_installed_version() {
 
     let fetched = source.fetch(&staging, Some(versions.path())).await.unwrap();
 
-    // The download is discarded
+    // The download is discarded. The installed version is only told that the server was asked.
     assert!(fetched.is_none());
     assert!(dir_names(&staging).is_empty());
-    assert!(dir_names(&versions.path().join(VERSION_DIR)).is_empty());
+    assert_eq!(
+        dir_names(&versions.path().join(VERSION_DIR)),
+        vec![CHECK_FILE]
+    );
 
     // Without the installed versions there is nothing to compare with
     let fetched = source.fetch(&staging, None).await.unwrap().unwrap();
@@ -1103,7 +1117,7 @@ async fn test_update_of_an_unchanged_version_is_a_noop() {
         assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
         assert_eq!(
             dir_names(&dir.path().join(VERSION_DIR)),
-            vec![DB_FILE, "marker"]
+            vec![DB_FILE, CHECK_FILE, "marker"]
         );
     }
 
@@ -1147,7 +1161,10 @@ async fn test_update_installs_a_newer_build() {
         assert_eq!(db.current().base_path, dir.path().join(NEWER_DIR));
         assert_eq!(db.current().build_epoch(), u64::from(NEWER_BUILD_EPOCH));
         assert_eq!(dir_names(dir.path()), vec![NEWER_DIR]);
-        assert_eq!(dir_names(&dir.path().join(NEWER_DIR)), vec![DB_FILE]);
+        assert_eq!(
+            dir_names(&dir.path().join(NEWER_DIR)),
+            vec![DB_FILE, CHECK_FILE]
+        );
         assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
     }
 }
@@ -1207,7 +1224,8 @@ async fn test_update_fetches_once_a_day_at_most() {
     assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
 }
 
-/// A database that was not downloaded by this process is checked by the first update
+/// A database whose directory does not say when the server was last asked, as one that was put
+/// there by hand, is checked by the first update
 #[tokio::test]
 async fn test_update_fetches_once_a_day_at_most_after_a_restart() {
     const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -1225,6 +1243,303 @@ async fn test_update_fetches_once_a_day_at_most_after_a_restart() {
     }
 
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+/// The time that the `last-check` file of a version directory holds
+fn check_time(version_dir: &Path) -> Option<u64> {
+    std::fs::read_to_string(version_dir.join(CHECK_FILE))
+        .ok()?
+        .strip_prefix("checked-at: ")?
+        .strip_suffix('\n')?
+        .parse()
+        .ok()
+}
+
+fn set_check_time(version_dir: &Path, checked_at: u64) {
+    std::fs::write(
+        version_dir.join(CHECK_FILE),
+        format!("checked-at: {checked_at}\n"),
+    )
+    .unwrap();
+}
+
+/// The version directory of `installed(CODE, ...)`
+const INSTALLED_DIR: &str = "DB11LITEMMDB_20000101";
+
+/// A restart is no reason to download the archive again: the time of the last check is stored
+/// with the database, and the day between two checks is counted from it
+#[tokio::test]
+async fn test_restart_does_not_ask_the_server_again_within_a_day() {
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    let server = server_with(archive_response(city_archive()), 1).await;
+    let started = now();
+
+    // A fresh install stores the time of its download
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    drop(db);
+
+    let checked_at = check_time(&version_dir).unwrap();
+
+    assert!((started..=now()).contains(&checked_at), "{checked_at}");
+
+    for remove_old_versions in [false, true, false] {
+        let db = Database::init(source(&server), path_str(&dir), remove_old_versions)
+            .await
+            .unwrap();
+
+        for _ in 0..2 {
+            db.update_db(0).await.unwrap();
+        }
+
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        // Nothing was asked, so the time is the one of the download
+        assert_eq!(check_time(&version_dir), Some(checked_at));
+        assert_eq!(dir_names(&version_dir), vec![DB_FILE, CHECK_FILE]);
+        assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+    }
+}
+
+/// The rest of the day is waited for after a restart, and not a whole day
+#[tokio::test]
+async fn test_restart_asks_the_server_once_the_day_is_over() {
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let server = server_with(archive_response(city_archive()), 1).await;
+    let requests = async || server.received_requests().await.unwrap().len();
+
+    // Asked 22 hours ago, by a process that is gone
+    set_check_time(&dir.path().join(INSTALLED_DIR), now() - 22 * 60 * 60);
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+
+    db.update_db(0).await.unwrap();
+    skip(HOUR).await;
+    db.update_db(0).await.unwrap();
+
+    assert_eq!(requests().await, 0);
+
+    skip(HOUR).await;
+    let asked = now();
+    db.update_db(0).await.unwrap();
+
+    // The newer build is installed, and it says when the server was asked for it
+    assert_eq!(requests().await, 1);
+    assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
+    assert!(check_time(&dir.path().join(VERSION_DIR)).unwrap() >= asked);
+    drop(db);
+
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    db.update_db(0).await.unwrap();
+
+    assert_eq!(requests().await, 1);
+}
+
+/// A day ago or more is no reason to wait, whatever the clock of the last process was
+#[tokio::test]
+async fn test_restart_asks_the_server_after_a_day() {
+    for age_secs in [DAY_SECS, DAY_SECS + 1, 400 * DAY_SECS] {
+        let dir = installed(CODE, 30 * DAY_SECS);
+        let server = server_with(archive_response(city_archive()), 1).await;
+
+        set_check_time(&dir.path().join(INSTALLED_DIR), now() - age_secs);
+        let db = Database::init(source(&server), path_str(&dir), false)
+            .await
+            .unwrap();
+        db.update_db(0).await.unwrap();
+
+        assert_eq!(db.current().base_path, dir.path().join(VERSION_DIR));
+    }
+}
+
+/// A missing file is what every database that was installed before has. A file that was not
+/// written here, or a time ahead of the clock, says nothing either: such a time would hold the
+/// updates back for as long as it is ahead. The server is asked, and the file is put right.
+#[tokio::test]
+async fn test_restart_asks_the_server_without_a_usable_check_time() {
+    let future = format!("checked-at: {}\n", now() + 60 * 60);
+    let far_future = format!("checked-at: {}\n", u64::MAX);
+
+    for content in [
+        None,
+        Some(""),
+        Some("garbage"),
+        Some("checked-at: yesterday\n"),
+        Some("checked-at: 12\n\n"),
+        Some("etag: \"abc\"\n"),
+        Some(future.as_str()),
+        Some(far_future.as_str()),
+    ] {
+        let dir = installed(CODE, 30 * DAY_SECS);
+        let version_dir = dir.path().join(INSTALLED_DIR);
+        let server = server_with(
+            ResponseTemplate::new(200).set_body_string("NO PERMISSION"),
+            1,
+        )
+        .await;
+
+        if let Some(content) = content {
+            std::fs::write(version_dir.join(CHECK_FILE), content).unwrap();
+        }
+
+        let started = now();
+        let db = Database::init(source(&server), path_str(&dir), false)
+            .await
+            .unwrap();
+        let err = db.update_db(0).await.unwrap_err();
+
+        assert_eq!(
+            message(&err),
+            "The download server sent no archive, it answered: NO PERMISSION",
+            "{content:?}"
+        );
+
+        let checked_at = check_time(&version_dir).unwrap();
+
+        assert!(
+            (started..=now()).contains(&checked_at),
+            "{content:?}: {checked_at}"
+        );
+        assert_eq!(dir_names(&version_dir), vec![DB_FILE, CHECK_FILE]);
+        drop(db);
+
+        // A check that failed counts like any other: the server was asked
+        let db = Database::init(source(&server), path_str(&dir), false)
+            .await
+            .unwrap();
+        db.update_db(0).await.unwrap();
+
+        assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+    }
+}
+
+/// The time is stored before the request is sent. A download that ends the process, by using up
+/// its memory for one, would otherwise be repeated by every restart.
+#[tokio::test]
+async fn test_check_time_is_stored_before_the_server_is_asked() {
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let version_dir = dir.path().join(INSTALLED_DIR);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/download"))
+        .respond_with({
+            let (seen, version_dir) = (seen.clone(), version_dir.clone());
+
+            move |_: &wiremock::Request| {
+                *seen.lock().unwrap() = Some(check_time(&version_dir));
+                ResponseTemplate::new(500)
+            }
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+
+    assert_eq!(check_time(&version_dir), None);
+
+    let started = now();
+    db.update_db(0).await.unwrap_err();
+
+    let seen = seen.lock().unwrap().unwrap().unwrap();
+
+    assert!((started..=now()).contains(&seen), "{seen}");
+    assert_eq!(check_time(&version_dir), Some(seen));
+}
+
+/// An attempt that does not get as far as a request is none that the account is charged for.
+/// It is not stored, so a restart with the token asks the server at once.
+#[tokio::test]
+async fn test_attempt_without_a_request_stores_no_check_time() {
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let version_dir = dir.path().join(INSTALLED_DIR);
+    let server = server_with(archive_response(city_archive()), 1).await;
+
+    let db = Database::init(source_with_token(&server, None), path_str(&dir), false)
+        .await
+        .unwrap();
+    let err = db.update_db(0).await.unwrap_err();
+
+    assert_eq!(err.to_string(), "IP2LOCATION_TOKEN env var not set");
+    assert_eq!(dir_names(&version_dir), vec![DB_FILE]);
+    drop(db);
+
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    db.update_db(0).await.unwrap();
+
+    assert_eq!(db.current().base_path, dir.path().join(VERSION_DIR));
+}
+
+/// A time that cannot be stored is reported and nothing else: the update goes on, and so does
+/// the next one after a restart
+#[tokio::test]
+async fn test_update_goes_on_when_the_check_time_cannot_be_stored() {
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let version_dir = dir.path().join(INSTALLED_DIR);
+    let server = server_with(
+        ResponseTemplate::new(200).set_body_string("NO PERMISSION"),
+        2,
+    )
+    .await;
+
+    // A directory is in the place of the file
+    std::fs::create_dir(version_dir.join(CHECK_FILE)).unwrap();
+
+    for _ in 0..2 {
+        let db = Database::init(source(&server), path_str(&dir), false)
+            .await
+            .unwrap();
+        let err = db.update_db(0).await.unwrap_err();
+
+        assert_eq!(
+            message(&err),
+            "The download server sent no archive, it answered: NO PERMISSION"
+        );
+        // Within this process the day is still kept
+        db.update_db(0).await.unwrap();
+
+        assert_eq!(dir_names(&version_dir), vec![DB_FILE, CHECK_FILE]);
+        assert!(version_dir.join(CHECK_FILE).is_dir());
+    }
+}
+
+/// Nothing can be written into the version directory at all
+#[cfg(unix)]
+#[tokio::test]
+async fn test_update_goes_on_in_a_read_only_version_dir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let version_dir = dir.path().join(INSTALLED_DIR);
+    let server = server_with(archive_response(city_archive()), 1).await;
+    let set_mode = |mode| {
+        std::fs::set_permissions(&version_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    set_mode(0o555);
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    db.update_db(0).await.unwrap();
+
+    // The newer build is installed all the same
+    assert_eq!(db.current().base_path, dir.path().join(VERSION_DIR));
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+
+    // What is left of the old version can be removed with the directory of the test
+    if version_dir.exists() {
+        set_mode(0o755);
+    }
 }
 
 /// The updater tries again five minutes after a failure. An archive that cannot be installed
@@ -1308,7 +1623,10 @@ async fn test_init_replaces_a_broken_database() {
 
         assert_eq!(db.current().base_path, dir.path().join(VERSION_DIR));
         assert_eq!(dir_names(dir.path()), vec![VERSION_DIR], "{broken_dir}");
-        assert_eq!(dir_names(&dir.path().join(VERSION_DIR)), vec![DB_FILE]);
+        assert_eq!(
+            dir_names(&dir.path().join(VERSION_DIR)),
+            vec![DB_FILE, CHECK_FILE]
+        );
         assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
     }
 }
