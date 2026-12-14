@@ -2215,7 +2215,7 @@ async fn test_init_installs_and_serves_a_bin_package() {
             assert_eq!(dir_names(dir.path()), vec![version_dir.clone()]);
             assert_eq!(
                 dir_names(&dir.path().join(&version_dir)),
-                vec![db_file.clone()]
+                vec![db_file.as_str(), CHECK_FILE]
             );
             assert_eq!(
                 std::fs::read(dir.path().join(&version_dir).join(&db_file)).unwrap(),
@@ -2289,7 +2289,7 @@ async fn test_update_installs_a_newer_build_of_a_bin_package() {
         assert_eq!(dir_names(dir.path()), vec![NEWER_DIR]);
         assert_eq!(
             dir_names(&dir.path().join(NEWER_DIR)),
-            vec!["DB11LITEBIN.bin"]
+            vec!["DB11LITEBIN.bin", CHECK_FILE]
         );
         assert_eq!(
             lookup(&db, LookupType::Ip2Location, "8.8.8.8"),
@@ -2320,7 +2320,8 @@ async fn test_fetch_rejects_a_bin_file_that_does_not_load() {
             &valid[..40],
             "it is shorter than its header".to_string(),
         ),
-        // A package whose type the reader has no columns for, which the ASN package may be
+        // A package whose type the reader has no columns for. The file of the ASN package is
+        // not one: it has the type 26 and loads.
         (
             "DBASNLITEBIN",
             &unknown_type[..],
