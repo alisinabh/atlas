@@ -312,13 +312,16 @@ the check succeeds or not.
 
 That day also holds across a restart. Before Atlas asks IP2Location for a package, it writes the
 time into the file `last-check` next to the database in `DB_PATH`. A restart within a day of that
-time loads the database and sends no request, and no check is made before the rest of that day
-is over. In the run of 2026-12-14, two restarts after a download of `DB1LITEMMDB` sent none. A
+time loads the database and sends no request, and the check is made when the rest of that day is
+over. In the run of 2026-12-14, two restarts after a download of `DB1LITEMMDB` sent none. A
 database without that file, or with one that Atlas cannot read, is checked by the first update
 after a start, and so is one whose file holds a time ahead of the clock. Remove the file to have
-the next start check at once. A check that fails counts too. An attempt without a token sends no
-request and is not counted. A restart always downloads if there is no usable database in
-`DB_PATH`.
+the next start check at once.
+
+A check that fails counts too, because IP2Location was asked. An attempt that cannot connect to
+IP2Location is not counted, neither while Atlas runs nor by a restart: it is made again 5 minutes
+later. An attempt without a token sends no request and writes no time, so a restart with the token
+checks at once. A restart always downloads if there is no usable database in `DB_PATH`.
 
 ## Common mistakes
 
