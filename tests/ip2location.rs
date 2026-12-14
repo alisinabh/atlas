@@ -430,7 +430,12 @@ async fn test_fetch_redacts_an_echoed_token() {
 async fn test_fetch_reports_a_bad_status() {
     for (status, message) in [
         (403, "Bad download response status code: 403 Forbidden"),
-        (404, "Bad download response status code: 404 Not Found"),
+        // The answer of IP2Location to a package code that it does not know, such as DB9LITEMMDB
+        (
+            404,
+            "Bad download response status code: 404 Not Found. The download server does not \
+             know the package DB11LITEMMDB, check IP2LOCATION_DB_CODE",
+        ),
         (
             500,
             "Bad download response status code: 500 Internal Server Error",

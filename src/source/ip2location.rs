@@ -199,6 +199,17 @@ impl Ip2LocationSource {
             .await
             .map_err(request_error)?;
 
+        // IP2Location answers the code of a package that it does not have with its 404 page
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(format!(
+                "Bad download response status code: {}. The download server does not know the \
+                 package {}, check IP2LOCATION_DB_CODE",
+                response.status(),
+                self.name()
+            )
+            .into());
+        }
+
         if !response.status().is_success() {
             return Err(format!("Bad download response status code: {}", response.status()).into());
         }
