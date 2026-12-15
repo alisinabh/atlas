@@ -10,7 +10,8 @@ pub use url::UrlSource;
 use crate::{BoxError, config::ProviderConfig, engine::Engine};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, io};
+use tokio::io::AsyncWriteExt;
 
 /// The largest archive that is downloaded and the largest database that is extracted from it.
 ///
@@ -149,6 +150,40 @@ impl From<ProviderConfig> for Source {
             ProviderConfig::Url(config) => Self::Url(UrlSource::new(config)),
         }
     }
+}
+
+/// Writes `text` into the file `name` of `dir`. A reader never sees half of the file: it is
+/// written next to its place, as `temporary_name`, and moved there.
+///
+/// The temporary file is always a new one. One that is left of a write that was cut short is
+/// removed first, and so is a link in its place, which is never written through: it may lead
+/// out of the directory. A link in the place of the file is replaced by the move.
+async fn replace_file(dir: &Path, temporary_name: &str, name: &str, text: &str) -> io::Result<()> {
+    let temporary_path = dir.join(temporary_name);
+    let _ = tokio::fs::remove_file(&temporary_path).await;
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary_path)
+        .await?;
+
+    let mut written = file.write_all(text.as_bytes()).await;
+
+    if written.is_ok() {
+        written = file.flush().await;
+    }
+    drop(file);
+
+    if written.is_ok() {
+        written = tokio::fs::rename(&temporary_path, dir.join(name)).await;
+    }
+
+    if written.is_err() {
+        let _ = tokio::fs::remove_file(&temporary_path).await;
+    }
+
+    written
 }
 
 /// The version of a database whose download names none: the UTC date of its build time as

@@ -89,11 +89,8 @@ impl LookupResult {
             .item(LookupResult::country_schema())
             .item(LookupResult::density_income_schema())
             .item(LookupResult::isp_schema())
-<<<<<<< 2c7a1dd
             .item(LookupResult::ip2location_schema())
             .item(LookupResult::ip2proxy_schema())
-=======
->>>>>>> origin/main
             .item(LookupResult::raw_schema());
 
         utoipa::openapi::Schema::AnyOf(builder.into())
@@ -673,7 +670,6 @@ impl LookupResult {
             )
     }
 
-<<<<<<< 2c7a1dd
     fn text(example: &str) -> ObjectBuilder {
         ObjectBuilder::new()
             .schema_type(Type::String)
@@ -795,8 +791,6 @@ impl LookupResult {
         )
     }
 
-=======
->>>>>>> origin/main
     /// Without a type, because a record need not be an object
     fn raw_schema() -> ObjectBuilder {
         ObjectBuilder::new()
