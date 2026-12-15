@@ -17,7 +17,7 @@ use std::hint::black_box;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 
-const LOOKUP_TYPES: [&str; 1] = ["city"];
+const LOOKUP_TYPES: [&str; 2] = ["city", "raw"];
 
 /// Builds the response body the way `services::lookup::handle` does
 fn response_body(db: &Database, lookup_type: &str, ips: &[IpAddr]) -> Vec<u8> {

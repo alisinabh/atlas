@@ -49,6 +49,12 @@ pub struct LookupSettings {
 ///
 /// * `isp`
 ///
+/// * `raw`: the record as it is stored in the database, whatever its fields are, for databases
+///   that do not have the record layout of MaxMind's GeoIP2 databases. Byte strings are returned
+///   as arrays of numbers, integers of up to 128 bits in full, and floats that are infinite or
+///   not a number as `null`. A record need not be an object, a key that is stored twice is
+///   returned twice, and only an empty object counts as a record without data.
+///
 /// ### IP or IP Addresses (`ip_addresses`)
 ///
 /// Either a single IP Address (V4 or V6) or a list of comma (`,`) separated IP Addresses.
@@ -64,6 +70,8 @@ pub struct LookupSettings {
 /// * the address is not in the database
 ///
 /// * the database has no data for the lookup type
+///
+/// * the result would be longer than 64 KiB
 ///
 /// * the address is private, loopback, link-local, multicast, reserved or otherwise not publicly
 ///   routable (IPv4-mapped IPv6 addresses are checked as IPv4)

@@ -70,9 +70,17 @@ curl http://localhost:8080/geoip/lookup/city/8.8.8.8
 | `connection_type` | GeoIP2 Connection Type | |
 | `density_income` | GeoIP2 DensityIncome | |
 | `enterprise` | GeoIP2 Enterprise | |
+| `raw` | Any database, whatever its record layout | |
 
 Paid GeoIP2 editions use the edition ID shown in your MaxMind account. To serve two databases,
 for example City and ASN, run two instances.
+
+`raw` returns the record as it is stored in the database, whatever its fields are. It is meant for
+databases that do not have the record layout of MaxMind's GeoIP2 databases. Byte strings come as
+arrays of numbers, and integers are written in full, up to 128 bits, so a client that reads every
+number as a 64-bit float loses digits of the large ones. On a GeoIP2 database, `raw` returns what the
+matching lookup type returns, plus stored fields that the typed result does not know, such as
+`traits.is_anonymous_proxy`.
 
 A response maps every requested address to its record, in the order of the request. This one is
 from `/geoip/lookup/city/8.8.8.8,10.0.0.1`, with the translated `names` cut down to English:
@@ -96,6 +104,7 @@ A result is `null`, with status `200`, when:
 
 - the address is not in the database,
 - the database has no data for the lookup type (an `asn` lookup on a City database),
+- the record would be longer than 64 KiB as JSON, whatever the lookup type,
 - the address is private, loopback, link-local, multicast or otherwise not publicly routable.
 
 So a response full of `null`s usually means the lookup type does not match the database.

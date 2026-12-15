@@ -4,7 +4,7 @@ use serde_json::json;
 use std::borrow::Cow;
 use utoipa::openapi::{
     Array, ObjectBuilder,
-    schema::{AdditionalProperties, Type},
+    schema::{AdditionalProperties, SchemaType, Type},
 };
 use utoipa::{OpenApi, PartialSchema};
 
@@ -48,7 +48,7 @@ impl PartialSchema for LookupResult {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         utoipa::openapi::ObjectBuilder::new()
             .additional_properties(Some(AdditionalProperties::RefOr(
-                utoipa::openapi::RefOr::T(LookupResult::one_of_lookup_schema()),
+                utoipa::openapi::RefOr::T(LookupResult::any_of_lookup_schema()),
             )))
             .into()
     }
@@ -78,8 +78,9 @@ impl LookupResult {
             .examples([serde_json::Value::Number(1234.into())])
     }
 
-    fn one_of_lookup_schema() -> utoipa::openapi::Schema {
-        let builder = utoipa::openapi::schema::OneOfBuilder::new()
+    fn any_of_lookup_schema() -> utoipa::openapi::Schema {
+        // Any of them: no schema has required fields, so a result matches several of them
+        let builder = utoipa::openapi::schema::AnyOfBuilder::new()
             .item(LookupResult::city_schema())
             .item(LookupResult::enterprise_schema())
             .item(LookupResult::anonymous_ip_schema())
@@ -87,9 +88,10 @@ impl LookupResult {
             .item(LookupResult::connection_type_schema())
             .item(LookupResult::country_schema())
             .item(LookupResult::density_income_schema())
-            .item(LookupResult::isp_schema());
+            .item(LookupResult::isp_schema())
+            .item(LookupResult::raw_schema());
 
-        utoipa::openapi::Schema::OneOf(builder.into())
+        utoipa::openapi::Schema::AnyOf(builder.into())
     }
 
     fn anonymous_ip_schema() -> ObjectBuilder {
@@ -664,5 +666,17 @@ impl LookupResult {
                     .schema_type(Type::String)
                     .examples([json!("ACME")]),
             )
+    }
+
+    /// Without a type, because a record need not be an object
+    fn raw_schema() -> ObjectBuilder {
+        ObjectBuilder::new()
+            .schema_type(SchemaType::AnyValue)
+            .title(Some("RawLookupResult"))
+            .description(Some(
+                "The record as it is stored in the database. Its fields depend on the database. \
+                 The format also allows a record that is not an object, it is returned as it is.",
+            ))
+            .additional_properties(Some(AdditionalProperties::FreeForm(true)))
     }
 }
