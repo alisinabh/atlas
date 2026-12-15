@@ -14,10 +14,7 @@ pub const LICENSE_KEY: &str = "secret";
 
 /// The build time of `city_mmdb()`, 2024-01-08
 pub const CITY_BUILD_EPOCH: u32 = 1_704_728_164;
-<<<<<<< 2c7a1dd
 pub const IP2LOCATION_TOKEN: &str = "t0kenS3cret";
-=======
->>>>>>> origin/main
 
 pub fn test_data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests-data")
@@ -337,7 +334,6 @@ pub fn mmdb_of_two_records(low: &[u8], high: &[u8]) -> Vec<u8> {
     ]
     .concat()
 }
-<<<<<<< 2c7a1dd
 
 /// IP2Location's BIN format, written from its description and not from the reader's code: a
 /// header of 64 bytes, an index for each address family, the IPv4 rows, the IPv6 rows and the
@@ -656,5 +652,3 @@ pub mod bin {
         u32::from_le_bytes(file[offset..offset + 4].try_into().unwrap())
     }
 }
-=======
->>>>>>> origin/main

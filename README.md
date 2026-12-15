@@ -175,11 +175,8 @@ database. See the terms on the [DB-IP Lite page](https://db-ip.com/db/lite.php).
 | `connection_type` | GeoIP2 Connection Type | |
 | `density_income` | GeoIP2 DensityIncome | |
 | `enterprise` | GeoIP2 Enterprise | |
-<<<<<<< 2c7a1dd
 | `ip2location` | IP2Location packages in BIN format, see [Configuration](#configuration) | `DB11LITEBIN` |
 | `ip2proxy` | IP2Proxy packages in BIN format, see [Configuration](#configuration) | `PX11LITEBIN` |
-=======
->>>>>>> origin/main
 | `raw` | Any database, whatever its record layout | |
 
 Paid GeoIP2 editions use the edition ID shown in your MaxMind account. To serve two databases,
@@ -193,13 +190,6 @@ number as a 64-bit float loses digits of the large ones. On a GeoIP2 database, `
 matching lookup type returns, plus stored fields that the typed result does not know, such as
 `traits.is_anonymous_proxy`. On an IP2Location BIN package, it returns what `ip2location` or
 `ip2proxy` returns.
-
-`raw` returns the record as it is stored in the database, whatever its fields are. It is meant for
-databases that do not have the record layout of MaxMind's GeoIP2 databases. Byte strings come as
-arrays of numbers, and integers are written in full, up to 128 bits, so a client that reads every
-number as a 64-bit float loses digits of the large ones. On a GeoIP2 database, `raw` returns what the
-matching lookup type returns, plus stored fields that the typed result does not know, such as
-`traits.is_anonymous_proxy`.
 
 A response maps every requested address to its record, in the order of the request. This one is
 from `/geoip/lookup/city/8.8.8.8,10.0.0.1`, with the translated `names` cut down to English:

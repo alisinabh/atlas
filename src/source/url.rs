@@ -1,4 +1,4 @@
-use super::{DOWNLOAD_TIMEOUT, Fetched, MAX_DATABASE_BYTES, build_date};
+use super::{DOWNLOAD_TIMEOUT, Fetched, MAX_DATABASE_BYTES, build_date, replace_file};
 use crate::{
     BoxError,
     config::{URL_ALLOW_HTTP_VAR, UrlConfig, normalize_db_name, percent_encode, validate_db_name},
@@ -542,8 +542,9 @@ impl Validators {
         }
     }
 
-    /// A reader never sees half of the file: it is written next to its place and moved there.
-    /// Most often it is there already, when a server sends the file at every check.
+    /// A reader never sees half of the file, and a link in the place of the file or of its
+    /// temporary file is never written through, see `replace_file`. Most often the file is
+    /// there already, when a server sends the file at every check.
     async fn write(&self, version_dir: &Path, url_fingerprint: &str) -> io::Result<()> {
         let path = version_dir.join(VALIDATORS_FILE);
         let text = self.to_text(url_fingerprint);
@@ -552,16 +553,13 @@ impl Validators {
             return Ok(());
         }
 
-        let temporary_path = version_dir.join(VALIDATORS_TEMPORARY_FILE);
-        tokio::fs::write(&temporary_path, text).await?;
-
-        let moved = tokio::fs::rename(&temporary_path, &path).await;
-
-        if moved.is_err() {
-            let _ = tokio::fs::remove_file(&temporary_path).await;
-        }
-
-        moved
+        replace_file(
+            version_dir,
+            VALIDATORS_TEMPORARY_FILE,
+            VALIDATORS_FILE,
+            &text,
+        )
+        .await
     }
 
     /// The fingerprint of the URL, then one line for each validator:

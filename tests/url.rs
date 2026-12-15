@@ -24,6 +24,7 @@ const VERSION_DIR: &str = "geo-db_20240108";
 const MMDB_FILE: &str = "geo-db.mmdb";
 const BIN_FILE: &str = "geo-db.bin";
 const VALIDATORS_FILE: &str = "http-validators";
+const VALIDATORS_TEMPORARY_FILE: &str = ".http-validators.tmp";
 
 /// The URL has a token in its path and one in its query. Neither may be printed.
 const PATH_TOKEN: &str = "p4thT0ken";
@@ -1831,6 +1832,76 @@ async fn test_a_validator_file_that_is_no_file_is_not_read() {
         vec![MMDB_FILE, VALIDATORS_FILE]
     );
     assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+}
+
+/// The validators are written into a new file that is moved into place. A link where the
+/// temporary file or the file itself is written is replaced, never followed: what it leads to
+/// may be outside of the version directory.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_validators_are_not_written_through_a_link() {
+    const OUTSIDE: &str = "a file outside of the version directory\n";
+
+    for (name, dangling) in [
+        (VALIDATORS_TEMPORARY_FILE, false),
+        (VALIDATORS_TEMPORARY_FILE, true),
+        (VALIDATORS_FILE, false),
+        (VALIDATORS_FILE, true),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let target = outside.path().join("target");
+        let published = Published::new(city_mmdb(), Some("\"v1\""), None);
+        let server = published.serve().await;
+        let stored = stored(&server, "etag: \"v1\"\n");
+        let version_dir = dir.path().join(VERSION_DIR);
+        let validators_file = version_dir.join(VALIDATORS_FILE);
+        let db = Database::init(source(&server), path_str(&dir), false)
+            .await
+            .unwrap();
+
+        // The validators are lost, and a link is where they are written the next time
+        std::fs::remove_file(&validators_file).unwrap();
+        if !dangling {
+            std::fs::write(&target, OUTSIDE).unwrap();
+        }
+        std::os::unix::fs::symlink(&target, version_dir.join(name)).unwrap();
+
+        db.update_db(0).await.unwrap();
+
+        assert_eq!(conditions(&server, 1).await, (None, None), "{name}");
+        assert_eq!(published.downloads(), 2, "{name} {dangling}");
+
+        // Nothing was written to where the link leads
+        if dangling {
+            assert!(!target.exists(), "{name}");
+        } else {
+            assert_eq!(read(&target), OUTSIDE, "{name}");
+        }
+
+        // The validators are stored in a file, and the link is gone
+        assert!(
+            validators_file.symlink_metadata().unwrap().is_file(),
+            "{name} {dangling}"
+        );
+        assert_eq!(read(&validators_file), stored, "{name} {dangling}");
+        assert_eq!(
+            dir_names(&version_dir),
+            vec![MMDB_FILE, VALIDATORS_FILE],
+            "{name} {dangling}"
+        );
+
+        // And they are sent with the next check, a day after the download
+        skip(DAY).await;
+        db.update_db(0).await.unwrap();
+
+        assert_eq!(
+            conditions(&server, 2).await,
+            (Some("\"v1\"".to_string()), None),
+            "{name} {dangling}"
+        );
+        assert_eq!(published.downloads(), 2, "{name} {dangling}");
+    }
 }
 
 /// A server sends what it likes as a validator. Only a short value of printable characters is
