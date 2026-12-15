@@ -101,9 +101,13 @@ impl Source {
 
     /// Whether an update that `min_fetch_interval_secs` holds back is made as soon as that
     /// time is over, and not only when the next update is due. A provider whose update can be
-    /// held back for the rest of a day after a restart asks for it.
+    /// held back for the rest of a day asks for it: IP2Location after a restart, a URL after a
+    /// download.
     pub fn updates_when_fetch_is_allowed(&self) -> bool {
-        matches!(self, Self::Ip2Location(_))
+        match self {
+            Self::Maxmind(_) => false,
+            Self::Ip2Location(_) | Self::Url(_) => true,
+        }
     }
 
     /// How long ago the server was last asked for a database, if `version_dir`, the version

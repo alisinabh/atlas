@@ -3,7 +3,7 @@ mod common;
 use atlas_rs::BoxError;
 use atlas_rs::config::Config;
 use atlas_rs::database::Database;
-use atlas_rs::db_refresher::UpdatableDB;
+use atlas_rs::db_refresher::{UpdatableDB, start_db_update_daemon};
 use atlas_rs::engine::LookupType;
 use atlas_rs::source::{Fetched, Source, UrlSource};
 use common::{
@@ -42,6 +42,7 @@ const LAST_MODIFIED: &str = "Mon, 08 Jan 2024 15:36:04 GMT";
 const DAY_SECS: u64 = 24 * 60 * 60;
 const DAY: Duration = Duration::from_secs(DAY_SECS);
 const HOUR: Duration = Duration::from_secs(60 * 60);
+const MINUTE: Duration = Duration::from_secs(60);
 
 fn url(server: &MockServer) -> String {
     format!("{}{DOWNLOAD_PATH}?key={QUERY_TOKEN}", server.uri())
@@ -302,6 +303,23 @@ async fn conditions(server: &MockServer, index: usize) -> (Option<String>, Optio
 
 async fn request_count(server: &MockServer) -> usize {
     server.received_requests().await.unwrap().len()
+}
+
+/// Waits until `server` has received `requests` requests, for a few seconds at most
+async fn received(server: &MockServer, requests: usize) -> bool {
+    for _ in 0..500 {
+        if request_count(server).await >= requests {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    false
+}
+
+/// Time for the updater to get to its next sleep
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(200)).await;
 }
 
 #[test]
@@ -1474,7 +1492,8 @@ async fn test_a_conditional_check_is_not_held_back() {
 
     for hour in 1..=48 {
         skip(HOUR).await;
-        db.update_db(60 * 60).await.unwrap();
+        // Made, so the updater comes back when its interval is over
+        assert_eq!(db.update_db(60 * 60).await.unwrap(), None, "{hour}");
 
         assert_eq!(request_count(&server).await, 1 + hour);
     }
@@ -1530,10 +1549,24 @@ async fn test_a_file_without_a_validator_is_downloaded_once_a_day_at_most() {
 
     for hour in 1..=48 {
         skip(HOUR).await;
-        // Held back or not, the updater is not told to come back before its interval is over
-        assert_eq!(db.update_db(60 * 60).await.unwrap(), None, "{hour}");
+        let held_back_for = db.update_db(60 * 60).await.unwrap();
 
         assert_eq!(published.downloads(), 1 + hour / 24, "{hour}");
+
+        // A check that is held back tells the updater what is left of the day, and one that
+        // is made tells it nothing: the next one is due when the update interval is over
+        match (hour % 24) as u32 {
+            0 => assert_eq!(held_back_for, None, "{hour}"),
+            hours_gone => {
+                let left = held_back_for.unwrap();
+                let at_most = DAY - hours_gone * HOUR;
+
+                assert!(
+                    left <= at_most && left > at_most - MINUTE,
+                    "{hour} {left:?}"
+                );
+            }
+        }
     }
 
     assert_eq!(request_count(&server).await, 3);
@@ -1561,6 +1594,81 @@ async fn test_a_server_that_ignores_the_condition_is_asked_once_a_day_at_most() 
 
     assert!(Arc::ptr_eq(&db.current(), &installed));
     assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
+}
+
+/// A check that is held back is made when the day since the last download is over. The updater
+/// does not sleep for a whole update interval first: with an interval of two days that was a
+/// check after 48 hours. A check that was made is followed by the next one an interval later.
+#[tokio::test]
+async fn test_updater_checks_when_the_day_after_a_download_is_over() {
+    let dir = TempDir::new().unwrap();
+    let published = Published::new(city_mmdb(), None, None);
+    let server = published.serve().await;
+
+    // Startup downloads the file, so the first update is held back for 24 hours
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    let db = actix_web::web::Data::new(db);
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), 2 * DAY_SECS));
+
+    settle().await;
+    assert_eq!(request_count(&server).await, 1);
+
+    skip(DAY - 2 * MINUTE).await;
+    settle().await;
+    assert_eq!(request_count(&server).await, 1);
+
+    // The 24 hours are over
+    skip(3 * MINUTE).await;
+    assert!(received(&server, 2).await);
+
+    // The server may be asked again after 24 hours, the next update is due after 48
+    settle().await;
+    skip(47 * HOUR).await;
+    settle().await;
+    assert_eq!(request_count(&server).await, 2);
+
+    skip(2 * HOUR).await;
+    assert!(received(&server, 3).await);
+
+    settle().await;
+    updater.abort();
+
+    assert_eq!(published.downloads(), 3);
+    assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
+}
+
+/// A check that is answered without the file is never held back, and the updater makes the next
+/// one when its interval is over, as it always did
+#[tokio::test]
+async fn test_updater_keeps_the_update_interval_of_conditional_checks() {
+    let dir = TempDir::new().unwrap();
+    let published = Published::new(city_mmdb(), Some("\"v1\""), None);
+    let server = published.serve().await;
+    let db = Database::init(source(&server), path_str(&dir), false)
+        .await
+        .unwrap();
+    let db = actix_web::web::Data::new(db);
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), DAY_SECS));
+
+    // The first update is made at once
+    assert!(received(&server, 2).await);
+
+    for checks in 3..=4 {
+        settle().await;
+        skip(DAY - 2 * MINUTE).await;
+        settle().await;
+        assert_eq!(request_count(&server).await, checks - 1);
+
+        skip(3 * MINUTE).await;
+        assert!(received(&server, checks).await);
+    }
+
+    settle().await;
+    updater.abort();
+
+    assert_eq!(published.downloads(), 1);
 }
 
 /// The updater tries again five minutes after a failure. A download that cannot be used would

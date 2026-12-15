@@ -33,7 +33,7 @@ impl MmdbEngine {
             LookupType::DensityIncome => self.write_typed::<geoip2::DensityIncome>(ips, out),
             LookupType::Enterprise => self.write_typed::<geoip2::Enterprise>(ips, out),
             LookupType::Isp => self.write_typed::<geoip2::Isp>(ips, out),
-<<<<<<< 6a0cdc6
+<<<<<<< 2c7a1dd
             // The records of IP2Location's BIN files
             LookupType::Ip2Location | LookupType::Ip2Proxy => write_map(ips, out, |_, _| false),
 =======

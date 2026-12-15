@@ -89,7 +89,7 @@ impl LookupResult {
             .item(LookupResult::country_schema())
             .item(LookupResult::density_income_schema())
             .item(LookupResult::isp_schema())
-<<<<<<< 6a0cdc6
+<<<<<<< 2c7a1dd
             .item(LookupResult::ip2location_schema())
             .item(LookupResult::ip2proxy_schema())
 =======
@@ -673,7 +673,7 @@ impl LookupResult {
             )
     }
 
-<<<<<<< 6a0cdc6
+<<<<<<< 2c7a1dd
     fn text(example: &str) -> ObjectBuilder {
         ObjectBuilder::new()
             .schema_type(Type::String)
