@@ -9,7 +9,7 @@ use std::{error::Error, fmt, io::Write, net::IpAddr, path::Path, str::FromStr};
 
 pub(crate) const MMDB_EXT: &str = "mmdb";
 
-<<<<<<< 6a0cdc6
+<<<<<<< 2c7a1dd
 /// IP2Location's own database format
 pub(crate) const BIN_EXT: &str = "bin";
 

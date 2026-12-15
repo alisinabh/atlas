@@ -175,7 +175,7 @@ database. See the terms on the [DB-IP Lite page](https://db-ip.com/db/lite.php).
 | `connection_type` | GeoIP2 Connection Type | |
 | `density_income` | GeoIP2 DensityIncome | |
 | `enterprise` | GeoIP2 Enterprise | |
-<<<<<<< 6a0cdc6
+<<<<<<< 2c7a1dd
 | `ip2location` | IP2Location packages in BIN format, see [Configuration](#configuration) | `DB11LITEBIN` |
 | `ip2proxy` | IP2Proxy packages in BIN format, see [Configuration](#configuration) | `PX11LITEBIN` |
 =======
@@ -436,12 +436,13 @@ check. A server that supports such conditional requests answers `304 Not Modifie
 has not changed, and nothing is downloaded. A server that sends neither header, or does not look at
 them, sends the whole file at every check. Atlas then installs it if its build date is not the one
 of the installed database, and makes such a check at most once a day, however short
-`DB_UPDATE_INTERVAL_SECONDS` is. The same holds after a download that could not be used. That limit
-is not kept across a restart: the first check after a restart downloads the whole file from such a
-server. A file with the build date of the installed database and other content is not installed. A
-file with an older build date than the installed one is installed, unless `DB_PATH` still holds a
-directory of that build date: the server says which release is current. A restart does not wait: it
-downloads if there is no usable database in `DB_PATH`.
+`DB_UPDATE_INTERVAL_SECONDS` is. The same holds after a download that could not be used. A check
+that this limit holds back is made when the day is over. The limit is not kept across a restart: the
+first check after a restart downloads the whole file from such a server. A file with the build date
+of the installed database and other content is not installed. A file with an older build date than
+the installed one is installed, unless `DB_PATH` still holds a directory of that build date: the
+server says which release is current. A restart does not wait: it downloads if there is no usable
+database in `DB_PATH`.
 
 The stored headers are those of one URL: `http-validators` also holds a fingerprint of the URL they
 were sent for, a 64-bit hash that is not a secure one. After `DB_DOWNLOAD_URL` has changed, the

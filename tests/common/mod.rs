@@ -14,7 +14,7 @@ pub const LICENSE_KEY: &str = "secret";
 
 /// The build time of `city_mmdb()`, 2024-01-08
 pub const CITY_BUILD_EPOCH: u32 = 1_704_728_164;
-<<<<<<< 6a0cdc6
+<<<<<<< 2c7a1dd
 pub const IP2LOCATION_TOKEN: &str = "t0kenS3cret";
 =======
 >>>>>>> origin/main
@@ -337,7 +337,7 @@ pub fn mmdb_of_two_records(low: &[u8], high: &[u8]) -> Vec<u8> {
     ]
     .concat()
 }
-<<<<<<< 6a0cdc6
+<<<<<<< 2c7a1dd
 
 /// IP2Location's BIN format, written from its description and not from the reader's code: a
 /// header of 64 bytes, an index for each address family, the IPv4 rows, the IPv6 rows and the
