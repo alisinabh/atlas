@@ -204,6 +204,7 @@ fn test_engine_open_reads_a_bin_file_by_its_extension() {
         let engine = Engine::open(&path).unwrap();
 
         assert!(matches!(engine, Engine::Ip2Location(_)), "{name}");
+        assert_eq!(engine.format(), "bin");
         assert_eq!(engine.build_epoch(), BUILD_EPOCH);
         assert_eq!(
             results(&engine, LookupType::Ip2Location, &["8.8.8.8"]),

@@ -109,6 +109,18 @@ fn test_lookup_type_from_str() {
     assert_eq!(error.to_string(), "invalid lookup_type");
 }
 
+/// Metrics keep a slot per lookup type at `lookup_type as usize`, labelled with `as_str`
+#[test]
+fn test_lookup_type_all_and_as_str() {
+    assert_eq!(LookupType::ALL.len(), LOOKUP_TYPES.len());
+
+    for (index, (name, lookup_type)) in LOOKUP_TYPES.into_iter().enumerate() {
+        assert_eq!(LookupType::ALL[index], lookup_type, "{name}");
+        assert_eq!(lookup_type as usize, index, "{name}");
+        assert_eq!(lookup_type.as_str(), name);
+    }
+}
+
 #[test]
 fn test_open_fails_without_a_usable_file() {
     let dir = tempfile::TempDir::new().unwrap();

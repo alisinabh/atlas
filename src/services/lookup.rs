@@ -1,12 +1,15 @@
 use super::bad_request;
 use crate::database::Database;
 use crate::engine::{Engine, LookupType};
+use crate::metrics::Metrics;
 use crate::models::LookupResponseModel;
 
 use actix_web::http::header::{CacheControl, CacheDirective, ContentType};
 use actix_web::{HttpResponse, Responder, get, web};
 use std::io::Write;
 use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Instant;
 
 const MAX_IP_ADDRESSES: usize = 50;
 
@@ -15,12 +18,35 @@ const MAX_IP_ADDRESSES: usize = 50;
 const BODY_BYTES_PER_ADDRESS: usize = 1536;
 
 /// Settings of the lookup endpoint, must be registered as app data
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct LookupSettings {
     /// `max-age` of the `Cache-Control` response header in seconds, `0` disables the header.
     ///
     /// Results only change when the database is updated, so clients may cache them for a while.
     pub cache_max_age: u32,
+    /// Where lookups are counted, `None` if metrics are disabled
+    pub metrics: Option<Arc<Metrics>>,
+}
+
+/// The `code` of a lookup answered with `400`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    InvalidIp,
+    TooManyIps,
+    InvalidLookupType,
+}
+
+impl ErrorCode {
+    /// Every code, in the order of declaration: `ALL[code as usize] == code`
+    pub const ALL: [Self; 3] = [Self::InvalidIp, Self::TooManyIps, Self::InvalidLookupType];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidIp => "INVALID_IP",
+            Self::TooManyIps => "TOO_MANY_IPS",
+            Self::InvalidLookupType => "INVALID_LOOKUP_TYPE",
+        }
+    }
 }
 
 /// Lookup information on many IP addresses at once
@@ -122,15 +148,18 @@ async fn handle(
     settings: web::Data<LookupSettings>,
     path: web::Path<(String, String)>,
 ) -> impl Responder {
+    // Without metrics, this check is all that they cost
+    let started = settings.metrics.is_some().then(Instant::now);
     let (lookup_type, ip_addresses) = path.into_inner();
 
     // Bail out before parsing anything if there are too many entries
     let ip_addresses: Vec<&str> = ip_addresses.split(',').take(MAX_IP_ADDRESSES + 1).collect();
 
     if ip_addresses.len() > MAX_IP_ADDRESSES {
-        return bad_request(
+        return error(
+            &settings,
             "Too many IP Addresses".to_string(),
-            "TOO_MANY_IPS".to_string(),
+            ErrorCode::TooManyIps,
         );
     }
 
@@ -141,18 +170,23 @@ async fn handle(
         .collect()
     {
         Ok(ip_addresses) => ip_addresses,
-        Err((message, code)) => return bad_request(message, code),
+        Err(message) => return error(&settings, message, ErrorCode::InvalidIp),
     };
 
     let Ok(lookup_type) = lookup_type.parse::<LookupType>() else {
-        return bad_request(
+        return error(
+            &settings,
             "invalid lookup_type".to_string(),
-            "INVALID_LOOKUP_TYPE".to_string(),
+            ErrorCode::InvalidLookupType,
         );
     };
 
     let db = data.current();
     let body = response_body(&db.engine, lookup_type, &ip_addresses);
+
+    if let (Some(metrics), Some(started)) = (&settings.metrics, started) {
+        metrics.record_lookup(lookup_type, ip_addresses.len(), started.elapsed());
+    }
 
     let mut response = HttpResponse::Ok();
 
@@ -181,12 +215,18 @@ pub fn response_body(engine: &Engine, lookup_type: LookupType, ip_addresses: &[I
     body
 }
 
-/// Returns the error message and code on failure
-fn parse_ip_address(ip_address: &str) -> Result<IpAddr, (String, String)> {
-    ip_address.parse().map_err(|_| {
-        (
-            format!("Invalid IP Address {ip_address:?}"),
-            "INVALID_IP".to_string(),
-        )
-    })
+/// A `400` response, counted if metrics are enabled
+fn error(settings: &LookupSettings, message: String, code: ErrorCode) -> HttpResponse {
+    if let Some(metrics) = &settings.metrics {
+        metrics.record_lookup_error(code);
+    }
+
+    bad_request(message, code.as_str().to_string())
+}
+
+/// Returns the error message on failure, its code is `INVALID_IP`
+fn parse_ip_address(ip_address: &str) -> Result<IpAddr, String> {
+    ip_address
+        .parse()
+        .map_err(|_| format!("Invalid IP Address {ip_address:?}"))
 }

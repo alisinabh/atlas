@@ -3,6 +3,7 @@ use serde::Serialize;
 
 pub mod healthcheck;
 pub mod lookup;
+pub mod metrics;
 
 #[derive(Serialize)]
 struct Error {

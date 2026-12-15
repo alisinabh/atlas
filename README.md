@@ -33,6 +33,7 @@ for example https://github.com/alisinabh/atlas/blob/v0.1.0/README.md.
 - Low memory footprint: a single small binary; the database is the only sizeable thing it holds in memory.
 - Configurable: choose the provider, then the MaxMind edition (GeoLite2, GeoIP2, Enterprise, ISP, ...),
   the IP2Location package or the URL of the database to serve.
+- Opt-in Prometheus metrics on a port of their own, see [Metrics](#metrics).
 
 ## Quick start
 
@@ -238,6 +239,54 @@ Atlas generates an OpenAPI 3.1 specification. With `SWAGGER_UI_ENABLED=true` an 
 `/api-docs/openapi.json` and a Swagger UI at `/swagger-ui/`. The `main` branch is hosted at
 https://atlas-rs.fly.dev/api-docs/openapi.json and https://atlas-rs.fly.dev/swagger-ui/.
 
+## Metrics
+
+With `METRICS_ENABLED=true`, Atlas serves metrics in the Prometheus text format at `/metrics` on
+`METRICS_PORT` (`9090`), and not on `PORT`. They are off by default: then nothing is counted and no
+port is opened. Metrics are not in a release yet: until a release includes them, use the `main`
+image tag, see [Choosing an image version](#choosing-an-image-version).
+
+The endpoint has no authentication, like the API. It shows the name of the database and how many
+lookups of each type are made, so keep `METRICS_PORT` reachable for your Prometheus only.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `atlas_lookup_requests_total` | counter | `lookup_type` | Lookups answered with `200` |
+| `atlas_lookup_addresses_total` | counter | `lookup_type` | Addresses in those lookups. An address that a request repeats counts each time. |
+| `atlas_lookup_duration_seconds` | histogram | `lookup_type` | Time from the start of a lookup until its body is written, without the HTTP stack. Buckets from 1 µs to 100 ms. |
+| `atlas_lookup_errors_total` | counter | `code` | Lookups answered with `400`: `INVALID_IP`, `TOO_MANY_IPS` or `INVALID_LOOKUP_TYPE` |
+| `atlas_database_info` | gauge | `provider`, `name`, `format` | Always `1`. The `DB_PROVIDER`, the name of the database (`MAXMIND_DB_VARIANT`, `IP2LOCATION_DB_CODE` or `DB_NAME`) and its file format, `mmdb` or `bin`. |
+| `atlas_database_build_timestamp_seconds` | gauge | | When the database that is served was built, as a Unix time. It changes when an update installs a newer database. |
+| `atlas_database_update_runs_total` | counter | `outcome` | Runs of the updater: `ok` (the database is current or was updated), `held_back` (the provider may not be asked yet, see [Configuration](#configuration)) or `failed` |
+| `atlas_build_info` | gauge | `version` | Always `1`, the version of Atlas |
+
+`lookup_type` is one of the values of `lookup_type` in [API](#api), `raw` included, so the lookups of
+each type are series of their own. Every series is there from the start, at `0`. A lookup answered
+with `400` is only counted in `atlas_lookup_errors_total`, without its lookup type.
+
+Some queries:
+
+```promql
+# Lookups per second, by lookup type
+sum by (lookup_type) (rate(atlas_lookup_requests_total[5m]))
+
+# Share of the lookups that are raw lookups
+sum(rate(atlas_lookup_requests_total{lookup_type="raw"}[5m])) / sum(rate(atlas_lookup_requests_total[5m]))
+
+# 99th percentile of the lookup time, by lookup type
+histogram_quantile(0.99, sum by (lookup_type, le) (rate(atlas_lookup_duration_seconds_bucket[5m])))
+
+# Age of the database in days, to alert on a database that stopped being updated
+(time() - atlas_database_build_timestamp_seconds) / 86400
+
+# Failed update runs in the last day
+increase(atlas_database_update_runs_total{outcome="failed"}[1d])
+```
+
+Counting costs a lookup two reads of the clock and three additions to counters of its own worker
+thread, about 50 ns on an Apple M1. The rest is done when Prometheus scrapes the endpoint, on a
+thread of its own.
+
 ## Deploying
 
 Ready to use examples:
@@ -249,7 +298,8 @@ Ready to use examples:
 
 ### What to know before you write your own
 
-- **Port:** Atlas listens on `0.0.0.0:8080` (`HOST`, `PORT`).
+- **Port:** Atlas listens on `0.0.0.0:8080` (`HOST`, `PORT`). With metrics enabled, it also
+  listens on `METRICS_PORT`, `9090` by default, see [Metrics](#metrics).
 - **No authentication and no rate limiting.** Keep it on a private network, next to the services
   that call it. Do not expose it to the internet.
 - **Startup:** Atlas only starts listening once a database is loaded. On an empty `DB_PATH` it
@@ -339,6 +389,8 @@ Atlas is configured through environment variables only.
 | `PORT` | `8080` | Port to listen on. |
 | `SWAGGER_UI_ENABLED` | `false` | `true` serves Swagger UI at `/swagger-ui/` and the specification at `/api-docs/openapi.json`. |
 | `LOOKUP_CACHE_MAX_AGE_SECONDS` | `3600` | How long clients and proxies may cache lookup responses, sent as `Cache-Control: public, max-age=...`. `0` sends no `Cache-Control` header. |
+| `METRICS_ENABLED` | `false` | `true` serves Prometheus metrics at `/metrics` on `METRICS_PORT`, see [Metrics](#metrics). |
+| `METRICS_PORT` | `9090` | Port of the metrics, on the address of `HOST`. Must differ from `PORT`. Only read with `METRICS_ENABLED=true`. |
 
 Boolean values must be exactly `true` or `false`. An invalid value stops Atlas at startup with an error
 that names the variable.

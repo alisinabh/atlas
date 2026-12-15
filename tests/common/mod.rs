@@ -652,3 +652,74 @@ pub mod bin {
         u32::from_le_bytes(file[offset..offset + 4].try_into().unwrap())
     }
 }
+
+/// The samples of a Prometheus text exposition, by series (`name{labels}` as written), after
+/// checking its format: every sample belongs to the family of the `# HELP` and `# TYPE` lines
+/// before it, names and labels are well formed, values are numbers and no series is repeated.
+pub fn metric_samples(text: &str) -> std::collections::HashMap<String, f64> {
+    let is_name = |name: &str| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let mut samples = std::collections::HashMap::new();
+    let mut family: Option<(String, String)> = None;
+    let mut help: Option<String> = None;
+
+    assert!(text.ends_with('\n'), "{text}");
+
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("# HELP ") {
+            let (name, text) = rest.split_once(' ').unwrap();
+            assert!(is_name(name) && !text.is_empty(), "{line}");
+            help = Some(name.to_string());
+            continue;
+        }
+
+        if let Some(rest) = line.strip_prefix("# TYPE ") {
+            let (name, kind) = rest.split_once(' ').unwrap();
+            assert_eq!(help.take().as_deref(), Some(name), "{line}");
+            assert!(["counter", "gauge", "histogram"].contains(&kind), "{line}");
+            family = Some((name.to_string(), kind.to_string()));
+            continue;
+        }
+
+        let (series, value) = line.rsplit_once(' ').unwrap();
+        let name = series.split_once('{').map_or(series, |(name, _)| name);
+        let (family_name, kind) = family.as_ref().expect(line);
+        let allowed: Vec<String> = if kind == "histogram" {
+            ["_bucket", "_sum", "_count"]
+                .iter()
+                .map(|suffix| format!("{family_name}{suffix}"))
+                .collect()
+        } else {
+            vec![family_name.clone()]
+        };
+
+        assert!(allowed.iter().any(|allowed| allowed == name), "{line}");
+
+        if let Some(labels) = series
+            .strip_prefix(name)
+            .filter(|labels| !labels.is_empty())
+        {
+            let labels = labels
+                .strip_prefix('{')
+                .and_then(|labels| labels.strip_suffix('}'))
+                .expect(line);
+
+            for label in labels.split("\",") {
+                let (label, value) = label.split_once("=\"").expect(line);
+                assert!(is_name(label), "{line}");
+                assert!(!value.trim_end_matches('"').contains('"'), "{line}");
+            }
+        }
+
+        let value: f64 = value.parse().expect(line);
+        assert!(value.is_finite() && value >= 0.0, "{line}");
+        assert!(
+            samples.insert(series.to_string(), value).is_none(),
+            "{line}"
+        );
+    }
+
+    samples
+}

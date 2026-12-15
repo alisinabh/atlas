@@ -1,8 +1,11 @@
+mod common;
+
 use actix_web::web;
 use atlas_rs::BoxError;
 use atlas_rs::db_refresher::{FAILURE_RETRY_INTERVAL, UpdatableDB, start_db_update_daemon};
+use atlas_rs::metrics::Metrics;
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant};
 
@@ -41,7 +44,7 @@ async fn waits(interval: u64, outcomes: impl Into<VecDeque<Outcome>>) -> Vec<Dur
         calls: tx,
     });
 
-    let daemon = tokio::spawn(start_db_update_daemon(db, interval));
+    let daemon = tokio::spawn(start_db_update_daemon(db, interval, None));
     let mut calls = Vec::new();
 
     for _ in 0..updates {
@@ -105,4 +108,44 @@ async fn test_daemon_does_not_wait_longer_than_an_update_is_held_back() {
             24 * HOUR,
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_daemon_counts_its_runs_by_outcome() {
+    let outcomes = [
+        Outcome::Failed,
+        Outcome::HeldBack(Duration::from_secs(10)),
+        Outcome::Updated,
+        Outcome::Failed,
+    ];
+    let runs = outcomes.len() + 1;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let db = web::Data::new(MockDb {
+        outcomes: Mutex::new(outcomes.into()),
+        calls: tx,
+    });
+    let metrics = Arc::new(Metrics::default());
+
+    let daemon = tokio::spawn(start_db_update_daemon(db, 100, Some(metrics.clone())));
+
+    for _ in 0..runs {
+        rx.recv().await.unwrap();
+    }
+
+    // Less than the interval that the daemon sleeps after its last run, which is counted by then
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    daemon.abort();
+
+    // Only rendered with a database
+    let source = common::source_without_credentials(common::CITY_VARIANT);
+    let database = atlas_rs::init_db("tests-data/", source, false)
+        .await
+        .unwrap();
+    let samples = common::metric_samples(&metrics.render(&database));
+
+    for (outcome, count) in [("ok", 2.0), ("held_back", 1.0), ("failed", 2.0)] {
+        let series = format!("atlas_database_update_runs_total{{outcome=\"{outcome}\"}}");
+
+        assert_eq!(samples[&series], count, "{series}");
+    }
 }

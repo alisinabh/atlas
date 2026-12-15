@@ -1831,7 +1831,7 @@ async fn test_updater_checks_when_the_day_is_over_after_a_restart() {
         .await
         .unwrap();
     let db = actix_web::web::Data::new(db);
-    let updater = tokio::spawn(start_db_update_daemon(db.clone(), DAY_SECS));
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), DAY_SECS, None));
 
     settle().await;
     assert_eq!(requests().await, 0);
@@ -1876,7 +1876,7 @@ async fn test_updater_keeps_the_update_interval_after_a_check() {
         .await
         .unwrap();
     let db = actix_web::web::Data::new(db);
-    let updater = tokio::spawn(start_db_update_daemon(db.clone(), 2 * DAY_SECS));
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), 2 * DAY_SECS, None));
 
     assert!(received(&server, 1).await);
     for _ in 0..500 {

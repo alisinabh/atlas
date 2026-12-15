@@ -29,6 +29,8 @@ pub struct Config {
     pub swagger_ui_enabled: bool,
     /// `max-age` of the `Cache-Control` header on lookup responses, `0` disables the header
     pub lookup_cache_max_age: u32,
+    /// The port that `/metrics` is served on, `None` unless `METRICS_ENABLED=true`
+    pub metrics_port: Option<u16>,
 }
 
 /// The provider that `DB_PROVIDER` selects, with the settings only it has
@@ -92,17 +94,37 @@ impl Config {
             }
         };
 
+        let port = parse(&get, "PORT", "8080")?;
+
         Ok(Self {
             provider,
             db_path: var("DB_PATH", "/opt/atlas/db"),
             db_remove_old_versions: parse(&get, "DB_REMOVE_OLD_VERSIONS", "false")?,
             update_interval: parse(&get, "DB_UPDATE_INTERVAL_SECONDS", "86400")?,
             host: var("HOST", "0.0.0.0"),
-            port: parse(&get, "PORT", "8080")?,
+            port,
             swagger_ui_enabled: parse(&get, "SWAGGER_UI_ENABLED", "false")?,
             lookup_cache_max_age: parse(&get, "LOOKUP_CACHE_MAX_AGE_SECONDS", "3600")?,
+            metrics_port: metrics_port(&get, port)?,
         })
     }
+}
+
+/// `METRICS_PORT` is only read if metrics are enabled
+fn metrics_port(get: &impl Fn(&str) -> Option<String>, port: u16) -> Result<Option<u16>, String> {
+    if !parse::<bool>(get, "METRICS_ENABLED", "false")? {
+        return Ok(None);
+    }
+
+    let metrics_port = parse(get, "METRICS_PORT", "9090")?;
+
+    if metrics_port == port {
+        return Err(format!(
+            "Invalid METRICS_PORT value: {metrics_port:?}, it must differ from PORT"
+        ));
+    }
+
+    Ok(Some(metrics_port))
 }
 
 fn parse<T: FromStr>(

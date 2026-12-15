@@ -1611,7 +1611,7 @@ async fn test_updater_checks_when_the_day_after_a_download_is_over() {
         .await
         .unwrap();
     let db = actix_web::web::Data::new(db);
-    let updater = tokio::spawn(start_db_update_daemon(db.clone(), 2 * DAY_SECS));
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), 2 * DAY_SECS, None));
 
     settle().await;
     assert_eq!(request_count(&server).await, 1);
@@ -1651,7 +1651,7 @@ async fn test_updater_keeps_the_update_interval_of_conditional_checks() {
         .await
         .unwrap();
     let db = actix_web::web::Data::new(db);
-    let updater = tokio::spawn(start_db_update_daemon(db.clone(), DAY_SECS));
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), DAY_SECS, None));
 
     // The first update is made at once
     assert!(received(&server, 2).await);

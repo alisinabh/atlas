@@ -63,6 +63,15 @@ pub struct Fetched {
 }
 
 impl Source {
+    /// The value of `DB_PROVIDER` that selects this source
+    pub fn provider(&self) -> &'static str {
+        match self {
+            Self::Maxmind(_) => "maxmind",
+            Self::Ip2Location(_) => "ip2location",
+            Self::Url(_) => "url",
+        }
+    }
+
     /// The prefix of the version directories of this database: `{name}_{version}`
     pub fn name(&self) -> &str {
         match self {

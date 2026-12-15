@@ -63,6 +63,7 @@ fn test_defaults() {
     assert_eq!(config.port, 8080);
     assert!(!config.swagger_ui_enabled);
     assert_eq!(config.lookup_cache_max_age, 3600);
+    assert_eq!(config.metrics_port, None);
     assert_eq!(maxmind.url_template, DEFAULT_DB_URL);
     assert!(!maxmind.allow_http);
     assert_eq!(maxmind.account_id, None);
@@ -198,9 +199,75 @@ fn test_invalid_values() {
         ("DB_REMOVE_OLD_VERSIONS", "yes"),
         ("LOOKUP_CACHE_MAX_AGE_SECONDS", "-1"),
         ("MAXMIND_DB_DOWNLOAD_ALLOW_HTTP", "yes"),
+        ("METRICS_ENABLED", "yes"),
+        ("METRICS_ENABLED", "1"),
     ] {
         let err = config_from(&[(key, value)]).err().unwrap();
         assert!(err.contains(key), "{err}");
+    }
+}
+
+#[test]
+fn test_metrics_are_opt_in() {
+    for (vars, expected) in [
+        (vec![], None),
+        (vec![("METRICS_ENABLED", "false")], None),
+        (vec![("METRICS_ENABLED", "true")], Some(9090)),
+        (
+            vec![("METRICS_ENABLED", "true"), ("METRICS_PORT", "9100")],
+            Some(9100),
+        ),
+        // The API may use the default port of the metrics
+        (
+            vec![
+                ("METRICS_ENABLED", "true"),
+                ("METRICS_PORT", "8080"),
+                ("PORT", "9090"),
+            ],
+            Some(8080),
+        ),
+        // Only read with metrics enabled
+        (vec![("METRICS_PORT", "9100")], None),
+        (vec![("METRICS_PORT", "http")], None),
+        (vec![("METRICS_PORT", "8080")], None),
+    ] {
+        let config = config_from(&vars).unwrap();
+
+        assert_eq!(config.metrics_port, expected, "{vars:?}");
+    }
+}
+
+#[test]
+fn test_invalid_metrics_port() {
+    for (vars, expected) in [
+        (
+            vec![("METRICS_ENABLED", "true"), ("METRICS_PORT", "http")],
+            r#"Invalid METRICS_PORT value: "http""#,
+        ),
+        (
+            vec![("METRICS_ENABLED", "true"), ("METRICS_PORT", "70000")],
+            r#"Invalid METRICS_PORT value: "70000""#,
+        ),
+        (
+            vec![("METRICS_ENABLED", "true"), ("METRICS_PORT", "8080")],
+            r#"Invalid METRICS_PORT value: 8080, it must differ from PORT"#,
+        ),
+        (
+            vec![
+                ("METRICS_ENABLED", "true"),
+                ("METRICS_PORT", "9000"),
+                ("PORT", "9000"),
+            ],
+            r#"Invalid METRICS_PORT value: 9000, it must differ from PORT"#,
+        ),
+        (
+            vec![("METRICS_ENABLED", "true"), ("PORT", "9090")],
+            r#"Invalid METRICS_PORT value: 9090, it must differ from PORT"#,
+        ),
+    ] {
+        let err = config_from(&vars).err().unwrap();
+
+        assert_eq!(err, expected, "{vars:?}");
     }
 }
 
