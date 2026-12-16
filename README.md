@@ -409,9 +409,12 @@ whether the check succeeds or not.
 A check only downloads an archive that has changed. IP2Location's storage sends an `ETag` and a
 `Last-Modified` header with an archive. Atlas stores them next to the database in `DB_PATH`, in the
 file `http-validators`, and sends them back with the next check. For an unchanged archive the
-storage answers `304 Not Modified`, and nothing is downloaded. A changed archive is downloaded, and
-installed if its build date is not the one of the installed database. A database without that file,
-or with one that Atlas cannot read, is downloaded once more by its next check.
+storage answers `304 Not Modified`, and nothing is downloaded. In a run of 2026-12-16, two checks
+after a download of `DB1LITEMMDB` ended with that answer and received no archive. They were made due
+by hand, by an older build time in the database and by removing the file `last-check`. A changed
+archive is downloaded, and installed if its build date is not the one of the installed database. A
+database without `http-validators`, or with one that Atlas cannot read, is downloaded once more by
+its next check.
 
 The same holds for a mirror that sends these headers. From one that does not, every check downloads
 the whole archive. `http-validators` also holds a fingerprint of `IP2LOCATION_DB_DOWNLOAD_URL` as it
