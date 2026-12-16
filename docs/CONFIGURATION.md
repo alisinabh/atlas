@@ -34,6 +34,32 @@ that names the variable.
 The credentials are not needed while a usable database is already in `DB_PATH`, but without them it is
 never updated.
 
+## Examples
+
+### DB-IP Lite, without an account
+
+The [quick start](../README.md#quick-start) runs Atlas with the free
+[DB-IP Lite](https://db-ip.com/db/lite.php) City database through `DB_PROVIDER=url`, which needs no
+account.
+
+DB-IP names each monthly release by its month and removes old ones, so `$(date -u +%Y-%m)` puts the
+current month into the URL. If the download fails in the first days of a month, the new release may
+not be out yet: use the month before. Atlas downloads the database, about 60 MB, before it starts
+listening. DB-IP Lite requires attribution, see [Database licences](../README.md#database-licences).
+
+### MaxMind
+
+You need an account ID and license key. GeoLite2 databases are free:
+https://dev.maxmind.com/geoip/geolite2-free-geolocation-data
+
+```
+docker run --rm \
+  -e MAXMIND_ACCOUNT_ID={account id here} \
+  -e MAXMIND_LICENSE_KEY={license key here} \
+  -p 8080:8080 \
+  alisinabh/atlas:v0.2.0
+```
+
 ## IP2Location packages
 
 With `DB_PROVIDER=ip2location`, Atlas serves IP2Location's packages in MMDB format. These three
