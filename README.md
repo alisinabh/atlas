@@ -35,13 +35,13 @@ for example https://github.com/alisinabh/atlas/blob/v0.2.0/README.md.
 
 ## Quick start
 
-You need a MaxMind account ID and license key. GeoLite2 databases are free:
-https://dev.maxmind.com/geoip/geolite2-free-geolocation-data
+Try it without an account, with the free [DB-IP Lite](https://db-ip.com/db/lite.php) City database:
 
 ```
 docker run --rm \
-  -e MAXMIND_ACCOUNT_ID={account id here} \
-  -e MAXMIND_LICENSE_KEY={license key here} \
+  -e DB_PROVIDER=url \
+  -e DB_NAME=dbip-city \
+  -e DB_DOWNLOAD_URL=https://download.db-ip.com/free/dbip-city-lite-$(date -u +%Y-%m).mmdb.gz \
   -p 8080:8080 \
   alisinabh/atlas:v0.2.0
 ```
@@ -52,6 +52,9 @@ Then look up an address:
 ```
 curl http://localhost:8080/geoip/lookup/city/8.8.8.8
 ```
+
+[Examples](docs/CONFIGURATION.md#examples) explains the month in the URL and shows the commands for
+IP2Location and MaxMind. For other databases, see [Providers](#providers).
 
 ## Providers
 
@@ -333,8 +336,9 @@ downloaded from, and only the variables of that provider are read, see [Provider
 (`0.0.0.0`) and `PORT` (`8080`). An invalid value stops Atlas at startup with an error that names the
 variable.
 
-[docs/CONFIGURATION.md](docs/CONFIGURATION.md) describes every variable, the IP2Location packages
-that Atlas serves, how often a database is checked for updates and common mistakes.
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md) has examples and describes every variable, the
+IP2Location packages that Atlas serves, how often a database is checked for updates and common
+mistakes.
 
 ## Contribution
 
