@@ -71,9 +71,10 @@ IP2Location support and the `url` provider are not in a release yet: until a rel
 use the `main` image tag, see [Choosing an image version](#choosing-an-image-version). Atlas was
 run against IP2Location's service on 2026-12-14, with the download token of a free account:
 `DB1LITEMMDB`, `DB11LITEMMDB` and `DBASNLITEMMDB` were downloaded, installed and looked up, and
-each answered the lookup types that the table gives it. The download limit of the account was not
-reached in that run, so what the service answers beyond the limit has not been seen. Atlas prints
-the start of any text that the service sends in place of an archive. See
+each answered the lookup types that the table gives it. IP2Location states that a file can be
+downloaded 5 times per hour, and that the service answers with a text in place of the archive beyond
+that. The limit was not reached in any run of Atlas, so that text has not been seen. Atlas prints the
+start of any text that the service sends in place of an archive. See
 [Configuration](#configuration) for what the files hold.
 
 The run also covered the BIN packages `DB11LITEBIN`, `DB11LITEBINIPV6`, `PX12LITEBIN` and
@@ -400,19 +401,34 @@ field of that type, and only `asn` and `as` hold data: the other text fields are
 not this file.
 
 According to [IP2Location's FAQ](https://lite.ip2location.com/faq), the LITE packages are updated on
-the 1st and the 15th of a month. Atlas only learns the version of a package by downloading the whole
-archive, and every download counts against the download limit of your account. So it does not check a
-LITE package (a `DB...LITE...` code) before its database is 13 days old, and it checks any
-IP2Location package at most once a day, however short `DB_UPDATE_INTERVAL_SECONDS` is and whether
-the check succeeds or not.
+the 1st and the 15th of a month, and downloads are limited, see [Providers](#providers). So Atlas
+does not check a LITE package (a `DB...LITE...` code) before its database is 13 days old, and it
+checks any IP2Location package at most once a day, however short `DB_UPDATE_INTERVAL_SECONDS` is and
+whether the check succeeds or not.
 
-That day also holds across a restart. Before Atlas asks IP2Location for a package, it writes the
-time into the file `last-check` next to the database in `DB_PATH`. A restart within a day of that
-time loads the database and sends no request, and the check is made when the rest of that day is
-over. In the run of 2026-12-14, two restarts after a download of `DB1LITEMMDB` sent none. A
-database without that file, or with one that Atlas cannot read, is checked by the first update
-after a start, and so is one whose file holds a time ahead of the clock. Remove the file to have
-the next start check at once.
+A check only downloads an archive that has changed. IP2Location's storage sends an `ETag` and a
+`Last-Modified` header with an archive. Atlas stores them next to the database in `DB_PATH`, in the
+file `http-validators`, and sends them back with the next check. For an unchanged archive the
+storage answers `304 Not Modified`, and nothing is downloaded. In a run of 2026-12-16, two checks
+after a download of `DB1LITEMMDB` ended with that answer and received no archive. They were made due
+by hand, by an older build time in the database and by removing the file `last-check`. A changed
+archive is downloaded, and installed if its build date is not the one of the installed database. A
+database without `http-validators`, or with one that Atlas cannot read, is downloaded once more by
+its next check.
+
+The same holds for a mirror that sends these headers. From one that does not, every check downloads
+the whole archive. `http-validators` also holds a fingerprint of `IP2LOCATION_DB_DOWNLOAD_URL` as it
+is configured, with `{TOKEN}` and `{CODE}` in it: after another URL is set, the next check downloads
+the whole archive, and after another token is set it does not. The fingerprint is a 64-bit hash that
+is not a secure one. So keep a secret out of the URL itself and use `{TOKEN}` for it.
+
+The day between two checks also holds across a restart. Before Atlas asks IP2Location for a package,
+it writes the time into the file `last-check` next to the database in `DB_PATH`. A restart within a
+day of that time loads the database and sends no request, and the check is made when the rest of
+that day is over. In the run of 2026-12-14, two restarts after a download of `DB1LITEMMDB` sent
+none. A database without that file, or with one that Atlas cannot read, is checked by the first
+update after a start, and so is one whose file holds a time ahead of the clock. Remove the file to
+have the next start check at once.
 
 A check that fails counts too, because IP2Location was asked. An attempt that cannot connect to
 IP2Location is not counted, neither while Atlas runs nor by a restart: it is made again 5 minutes
