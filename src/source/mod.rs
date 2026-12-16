@@ -2,6 +2,7 @@ mod ip2location;
 mod last_check;
 mod maxmind;
 mod url;
+mod validators;
 
 pub use ip2location::Ip2LocationSource;
 pub use maxmind::MaxmindSource;
@@ -100,7 +101,7 @@ impl Source {
     }
 
     /// The least time between two attempts of an update to fetch a database, whether they
-    /// succeed or not. A provider whose every attempt is a counted download gives one.
+    /// succeed or not. A provider whose attempt may be a counted download gives one.
     pub fn min_fetch_interval_secs(&self) -> u64 {
         match self {
             Self::Maxmind(_) => 0,

@@ -1,6 +1,7 @@
 use super::{
     DOWNLOAD_TIMEOUT, Fetched, MAX_DATABASE_BYTES, ServerNotReached, build_date, current_time_unix,
     last_check,
+    validators::{Validators, fingerprint},
 };
 use crate::{
     BoxError,
@@ -19,13 +20,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The LITE geolocation and ASN packages are refreshed on the 1st and the 15th of a month, and
-/// downloads are limited per account. Each check downloads the whole archive, so a database that
+/// downloads are limited per account. A check may download the whole archive, so a database that
 /// cannot have a successor yet is not checked.
 const LITE_MIN_AGE_SECS: u64 = 13 * 24 * 60 * 60;
 
-/// An update downloads the whole archive, whether it holds a new database or not and whether it
-/// can be installed or not. Once a day keeps a failure that repeats from using up the downloads
-/// of the account.
+/// An update may download the whole archive, whether it can be installed or not, and asks with a
+/// request that may count as a download in any case. Once a day keeps a failure that repeats from
+/// using up the downloads of the account.
 const MIN_FETCH_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 const ARCHIVE_FILE: &str = "download.zip";
@@ -36,12 +37,21 @@ const UNVERSIONED_DIR: &str = "extracted";
 /// IP2Location's packages: a ZIP archive behind a download token that is part of the URL.
 ///
 /// Neither the response nor the archive names a version, so the version is the build date of the
-/// database (`DB11LITEMMDB_20240501`), which is only known once it is downloaded.
+/// database (`DB11LITEMMDB_20240501`), which is only known once it is downloaded. The storage
+/// host that sends the archive identifies it with an `ETag` and a `Last-Modified` header, so an
+/// update asks with a conditional request and an unchanged archive is not downloaded again.
 #[derive(Debug)]
 pub struct Ip2LocationSource {
     config: Ip2LocationConfig,
     max_database_bytes: u64,
     download_timeout: Duration,
+}
+
+/// An archive that is saved
+struct Download {
+    /// When the server was asked for it
+    checked_at: u64,
+    validators: Validators,
 }
 
 impl Ip2LocationSource {
@@ -111,7 +121,9 @@ impl Ip2LocationSource {
             .map(Duration::from_secs)
     }
 
-    /// The whole archive is downloaded before an installed version is noticed
+    /// Asks for the archive if it is not the one that the installed version was downloaded as. A
+    /// server that cannot tell sends it, and an installed version is then noticed by the build
+    /// date of the database.
     pub async fn fetch(
         &self,
         staging_path: &Path,
@@ -136,10 +148,27 @@ impl Ip2LocationSource {
             None => None,
         };
 
+        let url_fingerprint = self.url_fingerprint();
+
+        // Without the installed versions a broken database is replaced, so the archive is
+        // needed whether it has changed or not
+        let installed = match &installed_dir {
+            Some(installed_dir) => Validators::read(installed_dir, &url_fingerprint).await,
+            None => Validators::default(),
+        };
+
         let archive_path = staging_path.join(ARCHIVE_FILE);
-        let checked_at = self
-            .download(token, &archive_path, installed_dir.as_deref())
-            .await?;
+        let Some(Download {
+            checked_at,
+            validators,
+        }) = self
+            .download(token, &archive_path, installed_dir.as_deref(), &installed)
+            .await?
+        else {
+            println!("Database has not changed since it was downloaded");
+
+            return Ok(None);
+        };
 
         let unversioned_dir = staging_path.join(UNVERSIONED_DIR);
         tokio::fs::create_dir(&unversioned_dir).await?;
@@ -148,13 +177,18 @@ impl Ip2LocationSource {
         extract_db_from_zip(&archive_path, &db_file, self.max_database_bytes).await?;
         tokio::fs::remove_file(&archive_path).await?;
 
-        let build_date = build_date(db_file).await?;
+        let build_date = build_date(db_file.clone()).await?;
         let version_dir = format!("{}_{build_date}", self.name());
 
         if let Some(versions_path) = versions_path
             && tokio::fs::try_exists(versions_path.join(&version_dir)).await?
         {
-            println!("Database {version_dir} is already installed");
+            let installed_dir = versions_path.join(&version_dir);
+            let installed_file = self.db_file(&installed_dir);
+
+            validators
+                .note_installed_version(&installed_dir, installed_file, db_file, &url_fingerprint)
+                .await;
             tokio::fs::remove_dir_all(&unversioned_dir).await?;
 
             return Ok(None);
@@ -162,6 +196,10 @@ impl Ip2LocationSource {
 
         // The new version is the one that a restart loads from now on
         last_check::store(&unversioned_dir, checked_at).await;
+
+        if !validators.is_empty() {
+            validators.write(&unversioned_dir, &url_fingerprint).await?;
+        }
 
         let staged_db_path = staging_path.join(&version_dir);
         tokio::fs::rename(&unversioned_dir, &staged_db_path).await?;
@@ -172,8 +210,20 @@ impl Ip2LocationSource {
         }))
     }
 
+    /// Tells the URL that validators were stored for from another one. The placeholders are
+    /// not filled in: the archive does not depend on the token, and nothing of the token is to
+    /// be in a file. The package code is in the name of the version directory. The URL of a
+    /// mirror may hold a secret in place of `{TOKEN}`: whoever reads the file can then test a
+    /// guess of the whole URL against it, as with the URL source.
+    fn url_fingerprint(&self) -> String {
+        fingerprint(&self.config.url_template)
+    }
+
     /// Saves the archive in `archive_path` and returns the time at which the server was asked
-    /// for it. That time is stored in `installed_dir` before the request is sent, so a download
+    /// for it, with the validators it was sent with. `None` if the server says that the archive
+    /// is the one that `installed` describes.
+    ///
+    /// That time is stored in `installed_dir` before the request is sent, so a download
     /// that fails or that ends the process is not repeated by a restart within
     /// `MIN_FETCH_INTERVAL_SECS`. An attempt that does not get as far as the request, for
     /// example without a token, stores nothing. If no connection to the download server can be
@@ -185,7 +235,8 @@ impl Ip2LocationSource {
         token: &str,
         archive_path: &Path,
         installed_dir: Option<&Path>,
-    ) -> Result<u64, BoxError> {
+        installed: &Validators,
+    ) -> Result<Option<Download>, BoxError> {
         let url = validate_download_url(&self.config.download_url(token), false, None)?;
 
         // Once the download server has answered with a redirect, it has been asked: what goes
@@ -222,7 +273,7 @@ impl Ip2LocationSource {
             last_check::store(installed_dir, checked_at).await;
         }
 
-        let response = match client.get(url).send().await {
+        let response = match installed.ask_with(client.get(url)).send().await {
             Ok(response) => response,
             // No request was sent, so the account is not charged for one and nothing is to be
             // waited for
@@ -235,6 +286,11 @@ impl Ip2LocationSource {
             }
             Err(error) => return Err(request_error(error)),
         };
+
+        // Only an answer if something was asked
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED && !installed.is_empty() {
+            return Ok(None);
+        }
 
         // IP2Location answers the code of a package that it does not have with its 404 page.
         // The 404 of a storage host that it redirects to says nothing about the code.
@@ -254,6 +310,8 @@ impl Ip2LocationSource {
             return Err(format!("Bad download response status code: {}", response.status()).into());
         }
 
+        let validators =
+            Validators::from_headers(response.headers()).without(&[token, &percent_encode(token)]);
         let mut body = response.bytes_stream();
         let mut head = Vec::new();
 
@@ -287,7 +345,10 @@ impl Ip2LocationSource {
 
         archive.flush().await?;
 
-        Ok(checked_at)
+        Ok(Some(Download {
+            checked_at,
+            validators,
+        }))
     }
 }
 
@@ -299,8 +360,33 @@ fn printable_message(body: &[u8], token: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MESSAGE_WINDOW_BYTES, printable_message};
+    use super::{Ip2LocationSource, MESSAGE_WINDOW_BYTES, printable_message};
+    use crate::config::Ip2LocationConfig;
     use crate::download_utils::MESSAGE_MAX_CHARS;
+
+    /// The URL as it is configured is what is told from another one: not the token, which the
+    /// archive does not depend on and of which nothing is to be in a file
+    #[test]
+    fn test_url_fingerprint_is_the_one_of_the_template() {
+        let fingerprint = |url_template: &str, token: Option<&str>| {
+            Ip2LocationSource::new(Ip2LocationConfig {
+                url_template: url_template.to_string(),
+                token: token.map(str::to_string),
+                ..Ip2LocationConfig::default()
+            })
+            .url_fingerprint()
+        };
+        let default = Ip2LocationConfig::default().url_template;
+
+        // A file that another build wrote must stay readable
+        for token in [None, Some("abc"), Some("another")] {
+            assert_eq!(fingerprint(&default, token), "482bccd2fb25a875");
+        }
+        assert_ne!(
+            fingerprint("https://mirror.example/{CODE}.zip?key={TOKEN}", None),
+            fingerprint("https://mirror.example/v2/{CODE}.zip?key={TOKEN}", None)
+        );
+    }
 
     #[test]
     fn test_printable_message() {
