@@ -107,7 +107,7 @@ Both are read from the database when Prometheus scrapes, so they cost lookups no
   here: an installed update shows in `atlas_database_build_timestamp_seconds`.
 - `held_back`: the provider may not be asked yet, so nothing was sent. Atlas limits how often it
   asks IP2Location, and a server of `DB_PROVIDER=url` that does not support conditional requests,
-  see [Configuration](../README.md#configuration). The check is made when that time is over.
+  see [Configuration](CONFIGURATION.md). The check is made when that time is over.
 - `failed`: the check or the download failed. Atlas prints the reason and tries again 5 minutes
   later.
 

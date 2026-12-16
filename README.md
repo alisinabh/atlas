@@ -64,7 +64,7 @@ default, and the quick start above uses it.
 | [IP2Location](https://www.ip2location.com) | `ip2location` | An IP2Location account and its download token. [LITE](https://lite.ip2location.com) packages are free. | `IP2LOCATION_TOKEN`, `IP2LOCATION_DB_CODE` | MMDB packages: `city` and `country` for `DB11LITEMMDB`, `country` for `DB1LITEMMDB`, `asn` for `DBASNLITEMMDB`. BIN packages: `ip2location` for IP2Location packages such as `DB11LITEBIN`, `ip2proxy` for IP2Proxy packages such as `PX11LITEBIN`. `raw` for any package. |
 | Any URL | `url` | The URL of a database file in MMDB or in IP2Location BIN format, or of an archive of one, see [A database from a URL](#a-database-from-a-url). | `DB_DOWNLOAD_URL`, `DB_NAME` | The ones that match the file: the types of the table under [API](#api) for an MMDB file in MaxMind's record layout, `ip2location` or `ip2proxy` for a BIN file. `raw` for any file. |
 
-Every variable is described under [Configuration](#configuration).
+Every variable is described in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 IP2Location support and the `url` provider are not in a release yet: until a release includes them,
 use the `main` image tag, see [Choosing an image version](#choosing-an-image-version). Atlas was
@@ -74,7 +74,7 @@ each answered the lookup types that the table gives it. IP2Location states that 
 downloaded 5 times per hour, and that the service answers with a text in place of the archive beyond
 that. The limit was not reached in any run of Atlas, so that text has not been seen. Atlas prints the
 start of any text that the service sends in place of an archive. See
-[Configuration](#configuration) for what the files hold.
+[IP2Location packages](docs/CONFIGURATION.md#ip2location-packages) for what the files hold.
 
 The run also covered the BIN packages `DB11LITEBIN`, `DB11LITEBINIPV6`, `PX12LITEBIN` and
 `DBASNLITEBIN`. On these four files, Atlas and IP2Location's official Go libraries gave the same
@@ -175,8 +175,8 @@ database. See the terms on the [DB-IP Lite page](https://db-ip.com/db/lite.php).
 | `connection_type` | GeoIP2 Connection Type | |
 | `density_income` | GeoIP2 DensityIncome | |
 | `enterprise` | GeoIP2 Enterprise | |
-| `ip2location` | IP2Location packages in BIN format, see [Configuration](#configuration) | `DB11LITEBIN` |
-| `ip2proxy` | IP2Proxy packages in BIN format, see [Configuration](#configuration) | `PX11LITEBIN` |
+| `ip2location` | IP2Location packages in BIN format, see [IP2Location packages](docs/CONFIGURATION.md#ip2location-packages) | `DB11LITEBIN` |
+| `ip2proxy` | IP2Proxy packages in BIN format, see [IP2Location packages](docs/CONFIGURATION.md#ip2location-packages) | `PX11LITEBIN` |
 | `raw` | Any database, whatever its record layout | |
 
 Paid GeoIP2 editions use the edition ID shown in your MaxMind account. To serve two databases,
@@ -281,9 +281,10 @@ Ready to use examples:
   Use HTTP checks against `/health`.
 - **Updates:** Atlas checks for a new database every `DB_UPDATE_INTERVAL_SECONDS` and retries after
   5 minutes if that fails. Lookups keep being served from the current database meanwhile. An
-  IP2Location package is checked at most once a day, also across restarts. A URL whose server
-  sends the whole file at every check is checked at most once a day while Atlas runs, see
-  [Configuration](#configuration).
+  IP2Location package is checked at most once a day, also across restarts, see
+  [How often an IP2Location package is checked](docs/CONFIGURATION.md#how-often-an-ip2location-package-is-checked).
+  A URL whose server sends the whole file at every check is checked at most once a day while Atlas
+  runs, see [Updates of a database from a URL](docs/CONFIGURATION.md#updates-of-a-database-from-a-url).
 
 ### Choosing an image version
 
@@ -328,145 +329,14 @@ on startup if it does not exist.
 
 ## Configuration
 
-Atlas is configured through environment variables only.
+Atlas is configured through environment variables only. `DB_PROVIDER` chooses where the database is
+downloaded from, and only the variables of that provider are read, see [Providers](#providers).
+`DB_PATH` (`/opt/atlas/db`) is the directory the databases are stored in. Atlas listens on `HOST`
+(`0.0.0.0`) and `PORT` (`8080`). An invalid value stops Atlas at startup with an error that names the
+variable.
 
-| Variable | Default | Description |
-|---|---|---|
-| `DB_PROVIDER` | `maxmind` | Where the database is downloaded from: `maxmind`, `ip2location` or `url`. Only the variables of that provider are read. Any other value stops Atlas at startup. |
-| `MAXMIND_ACCOUNT_ID` | | MaxMind account ID. Needed whenever a database has to be downloaded. |
-| `MAXMIND_LICENSE_KEY` | | MaxMind license key, generated in the MaxMind portal. Needed whenever a database has to be downloaded. |
-| `MAXMIND_DB_VARIANT` | `GeoLite2-City` | The MaxMind edition ID of the database to serve. |
-| `MAXMIND_DB_DOWNLOAD_URL` | MaxMind's download URL | Only change it if you download from a mirror. The mirror must name the archive as MaxMind does, `{MAXMIND_DB_VARIANT}_{version}.tar.gz` in the `Content-Disposition` header; an archive of another name is refused. `{VARIANT}` is replaced by `MAXMIND_DB_VARIANT`. Must be `https`; plain `http` is only accepted for `localhost` unless `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` is set. The default is `https://download.maxmind.com/geoip/databases/{VARIANT}/download?suffix=tar.gz`. |
-| `MAXMIND_DB_DOWNLOAD_ALLOW_HTTP` | `false` | `true` allows a plain `http` download URL for any host, for example a mirror on your local network. Your MaxMind credentials are then sent unencrypted. |
-| `IP2LOCATION_TOKEN` | | IP2Location download token of your account. Needed whenever a database has to be downloaded. |
-| `IP2LOCATION_DB_CODE` | `DB11LITEMMDB` | The IP2Location package code of the database to serve. It must be a package in MMDB or in BIN format, so a code that ends in `MMDB`, `BIN` or `BINIPV6`. |
-| `IP2LOCATION_DB_DOWNLOAD_URL` | IP2Location's download URL | Only change it if you download from a mirror. `{TOKEN}` is replaced by `IP2LOCATION_TOKEN` and `{CODE}` by `IP2LOCATION_DB_CODE`. Must be `https`; plain `http` is only accepted for `localhost`. The default is `https://www.ip2location.com/download?token={TOKEN}&file={CODE}`. |
-| `DB_DOWNLOAD_URL` | | Required with `DB_PROVIDER=url`: the URL of the database file, or of an archive of it, see [A database from a URL](#a-database-from-a-url). Must be `https`; plain `http` is only accepted for `localhost` unless `DB_DOWNLOAD_ALLOW_HTTP` is set. The URL may hold a token: Atlas prints the scheme, host and port of the URL and nothing else of it. When the server answers with text in place of a database, the start of that text is printed with everything blanked out that is part of the user, password, path or query of the URL, in any letter case and percent-encoded or not, down to runs of four letters and digits. A part of the URL that is shorter than four characters is not hidden when a server echoes it. |
-| `DB_NAME` | | Required with `DB_PROVIDER=url`: the name the database is installed under in `DB_PATH`. At most 64 letters, digits and hyphens, starting with a letter or a digit. It is used in lower case. A name stands for one database: give another database another name. |
-| `DB_DOWNLOAD_ALLOW_HTTP` | `false` | With `DB_PROVIDER=url`: `true` allows a plain `http` `DB_DOWNLOAD_URL` for any host, for example a mirror on your local network. The URL, with any token in it, is then sent unencrypted, and so is the database. A redirect is then only followed to the host and port of `DB_DOWNLOAD_URL`, also for an `https` URL; the same holds for an `http` URL for `localhost`. An empty value counts as not set. |
-| `DB_PATH` | `/opt/atlas/db` | Directory the databases are stored in. |
-| `DB_REMOVE_OLD_VERSIONS` | `false` | `true` removes every other `{MAXMIND_DB_VARIANT}_*` directory (`{IP2LOCATION_DB_CODE}_*` for IP2Location, `{DB_NAME}_*` for a URL) in `DB_PATH` once a database is loaded, at startup and after each update. This keeps leftovers of failed updates from filling the disk. By default only the version that an update has just replaced is removed. |
-| `DB_UPDATE_INTERVAL_SECONDS` | `86400` | How often to check for a new database, in seconds. |
-| `HOST` | `0.0.0.0` | Address to listen on. |
-| `PORT` | `8080` | Port to listen on. |
-| `SWAGGER_UI_ENABLED` | `false` | `true` serves Swagger UI at `/swagger-ui/` and the specification at `/api-docs/openapi.json`. |
-| `LOOKUP_CACHE_MAX_AGE_SECONDS` | `3600` | How long clients and proxies may cache lookup responses, sent as `Cache-Control: public, max-age=...`. `0` sends no `Cache-Control` header. |
-| `METRICS_ENABLED` | `false` | `true` serves Prometheus metrics at `/metrics` on `METRICS_PORT`, see [Metrics](#metrics). |
-| `METRICS_PORT` | `9090` | Port of the metrics, on the address of `HOST`. Must differ from `PORT`. Only read with `METRICS_ENABLED=true`. |
-
-Boolean values must be exactly `true` or `false`. An invalid value stops Atlas at startup with an error
-that names the variable.
-
-The credentials are not needed while a usable database is already in `DB_PATH`, but without them it is
-never updated.
-
-With `DB_PROVIDER=ip2location`, Atlas serves IP2Location's packages in MMDB format. These three
-were downloaded from IP2Location's service and looked up on 2026-12-14:
-
-| Package | `IP2LOCATION_DB_CODE` | Lookup types that answer |
-|---|---|---|
-| LITE DB1, country | `DB1LITEMMDB` | `country`, `raw` |
-| LITE DB11, city | `DB11LITEMMDB` (the default) | `city`, `country`, `raw` |
-| LITE ASN | `DBASNLITEMMDB` | `asn`, `raw` |
-
-The files have the record layout of MaxMind's GeoLite2 Country, City and ASN databases and hold
-IPv4 and IPv6 addresses. A record of `DB11LITEMMDB` has fewer fields than one of GeoLite2 City: no
-`location.accuracy_radius`, no `location.metro_code`, no `traits` and no `represented_country`.
-The name of a city is in English only, and `postal.code` is `-` where IP2Location has no postal
-code.
-
-A free account can download the LITE packages DB1, DB3, DB5, DB11 and ASN. There is no LITE DB9.
-DB3 and DB5 were not tried in MMDB format. IP2Location answers the code of a package that it does
-not have, such as `DB9LITEMMDB`, with status 404. Atlas then stops with this error:
-
-```
-Bad download response status code: 404 Not Found. The download server does not know the package DB9LITEMMDB, check IP2LOCATION_DB_CODE
-```
-
-Atlas also serves the packages in IP2Location's own BIN format, such as `DB11LITEBIN`,
-`DB11LITEBINIPV6` and the IP2Proxy package `PX11LITEBIN`. They are answered by the lookup types
-`ip2location` and `ip2proxy`, which return the fields that the package has under IP2Location's names
-(`country_code`, `country_name`, `region_name`, `city_name`, `latitude`, `longitude`, ...), with the
-values as they are stored: a range without data has `-` in its text fields and `0.0` as `latitude`
-and `longitude`, and `elevation` is `null` if no number is stored for it. `ip2proxy` adds
-`is_proxy`, which is `0` for an address that is no proxy, `2` for a data center, a search engine
-robot or an AI crawler, and `1` for any other proxy. A 6to4 or Teredo address is looked up as the
-IPv4 address that it holds, and its result is `null` if that address is not publicly routable. The
-GeoIP2 lookup types such as `city` return `null` for a BIN package. Atlas does not start with the
-code of a CSV package.
-
-These BIN packages were downloaded and looked up in the run of 2026-12-14:
-
-| Package | `IP2LOCATION_DB_CODE` | Lookup types that answer |
-|---|---|---|
-| LITE DB11 | `DB11LITEBIN` | `ip2location`, `raw` |
-| LITE DB11 with IPv6 | `DB11LITEBINIPV6` | `ip2location`, `raw` |
-| IP2Proxy LITE PX12 | `PX12LITEBIN` | `ip2proxy`, `raw` |
-| LITE ASN | `DBASNLITEBIN` | `ip2location`, `raw` |
-
-`DB11LITEBIN` holds IPv4 addresses only: an IPv6 address that is not looked up as an IPv4 address
-has the result `null` there. `PX12LITEBIN` holds IPv4 and IPv6 addresses, and its file had 1.6 GB.
-The LITE proxy data only had the `proxy_type` `PUB`, so `is_proxy` was `0` or `1` and never `2`.
-
-`DBASNLITEBIN` is a file of the package type DB26. It is answered by `ip2location` with every
-field of that type, and only `asn` and `as` hold data: the other text fields are `-`, and
-`latitude`, `longitude` and `elevation` are `0.0`. The `asn` lookup type answers `DBASNLITEMMDB`,
-not this file.
-
-According to [IP2Location's FAQ](https://lite.ip2location.com/faq), the LITE packages are updated on
-the 1st and the 15th of a month, and downloads are limited, see [Providers](#providers). So Atlas
-does not check a LITE package (a `DB...LITE...` code) before its database is 13 days old, and it
-checks any IP2Location package at most once a day, however short `DB_UPDATE_INTERVAL_SECONDS` is and
-whether the check succeeds or not.
-
-A check only downloads an archive that has changed. IP2Location's storage sends an `ETag` and a
-`Last-Modified` header with an archive. Atlas stores them next to the database in `DB_PATH`, in the
-file `http-validators`, and sends them back with the next check. For an unchanged archive the
-storage answers `304 Not Modified`, and nothing is downloaded. In a run of 2026-12-16, two checks
-after a download of `DB1LITEMMDB` ended with that answer and received no archive. They were made due
-by hand, by an older build time in the database and by removing the file `last-check`. A changed
-archive is downloaded, and installed if its build date is not the one of the installed database. A
-database without `http-validators`, or with one that Atlas cannot read, is downloaded once more by
-its next check.
-
-The same holds for a mirror that sends these headers. From one that does not, every check downloads
-the whole archive. `http-validators` also holds a fingerprint of `IP2LOCATION_DB_DOWNLOAD_URL` as it
-is configured, with `{TOKEN}` and `{CODE}` in it: after another URL is set, the next check downloads
-the whole archive, and after another token is set it does not. The fingerprint is a 64-bit hash that
-is not a secure one. So keep a secret out of the URL itself and use `{TOKEN}` for it.
-
-The day between two checks also holds across a restart. Before Atlas asks IP2Location for a package,
-it writes the time into the file `last-check` next to the database in `DB_PATH`. A restart within a
-day of that time loads the database and sends no request, and the check is made when the rest of
-that day is over. In the run of 2026-12-14, two restarts after a download of `DB1LITEMMDB` sent
-none. A database without that file, or with one that Atlas cannot read, is checked by the first
-update after a start, and so is one whose file holds a time ahead of the clock. Remove the file to
-have the next start check at once.
-
-A check that fails counts too, because IP2Location was asked. An attempt that cannot connect to
-IP2Location is not counted, neither while Atlas runs nor by a restart: it is made again 5 minutes
-later. An attempt without a token sends no request and writes no time, so a restart with the token
-checks at once. A restart always downloads if there is no usable database in `DB_PATH`.
-
-With `DB_PROVIDER=url`, the version of a database is its build date, and it is installed as
-`{DB_NAME}_{YYYYMMDD}/{DB_NAME}.mmdb` or `.bin`. Atlas stores the `ETag` and `Last-Modified` headers
-of a download next to the database, in the file `http-validators`, and sends them back with the next
-check. A server that supports such conditional requests answers `304 Not Modified` for a file that
-has not changed, and nothing is downloaded. A server that sends neither header, or does not look at
-them, sends the whole file at every check. Atlas then installs it if its build date is not the one
-of the installed database, and makes such a check at most once a day, however short
-`DB_UPDATE_INTERVAL_SECONDS` is. The same holds after a download that could not be used. A check
-that this limit holds back is made when the day is over. The limit is not kept across a restart: the
-first check after a restart downloads the whole file from such a server. A file with the build date
-of the installed database and other content is not installed. A file with an older build date than
-the installed one is installed, unless `DB_PATH` still holds a directory of that build date: the
-server says which release is current. A restart does not wait: it downloads if there is no usable
-database in `DB_PATH`.
-
-The stored headers are those of one URL: `http-validators` also holds a fingerprint of the URL they
-were sent for, a 64-bit hash that is not a secure one. After `DB_DOWNLOAD_URL` has changed, the
-first check downloads the whole file, and Atlas installs it if `DB_PATH` holds no directory of its
-build date. The checks after that are conditional again.
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md) describes every variable, the IP2Location packages
+that Atlas serves and how often a database is checked for updates.
 
 ## Common mistakes
 
