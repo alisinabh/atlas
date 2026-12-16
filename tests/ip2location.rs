@@ -33,7 +33,11 @@ const BIN_DATE: (u8, u8, u8) = (24, 3, 15);
 const BIN_BUILD_EPOCH: u64 = 1_710_460_800;
 
 /// Answers the download of the package `code` with `response`, to the test token only
-async fn server_for(code: &str, response: ResponseTemplate, expected_calls: u64) -> MockServer {
+async fn server_for(
+    code: &str,
+    response: impl wiremock::Respond + 'static,
+    expected_calls: u64,
+) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/download"))
@@ -46,7 +50,10 @@ async fn server_for(code: &str, response: ResponseTemplate, expected_calls: u64)
     server
 }
 
-async fn server_with(response: ResponseTemplate, expected_calls: u64) -> MockServer {
+async fn server_with(
+    response: impl wiremock::Respond + 'static,
+    expected_calls: u64,
+) -> MockServer {
     server_for(CODE, response, expected_calls).await
 }
 
@@ -2392,4 +2399,606 @@ async fn test_fetch_rejects_a_bin_file_from_the_future() {
         "Refusing a database that claims to be built in the future, at 4070908800"
     );
     assert_eq!(dir_names(versions.path()), vec![".staging"]);
+}
+
+/// Holds the validators of the download next to the database
+const VALIDATORS_FILE: &str = "http-validators";
+const DOWNLOAD_PATH: &str = "/download";
+const STORAGE_PATH: &str = "/packages/DB11.ZIP";
+/// The signature of the storage URL. Whoever has the URL can download the package.
+const SIGNATURE: &str = "s1gnedByTheServer";
+
+const ETAG: &str = "\"9a0364b9e99bb480dd25e1f0284c8555\"";
+const LAST_MODIFIED: &str = "Mon, 14 Dec 2026 23:53:00 GMT";
+const NEWER_ETAG: &str = "\"5d41402abc4b2a76b9719d911017c592\"";
+const NEWER_LAST_MODIFIED: &str = "Fri, 01 Jan 2027 00:10:00 GMT";
+const BOTH: Validators = (Some(ETAG), Some(LAST_MODIFIED));
+const NEWER: Validators = (Some(NEWER_ETAG), Some(NEWER_LAST_MODIFIED));
+const NONE: Validators = (None, None);
+
+/// An `ETag` and a `Last-Modified` value
+type Validators = (Option<&'static str>, Option<&'static str>);
+
+/// An archive on a host that answers conditional requests, as IP2Location's storage does. It can
+/// be replaced while the server runs.
+#[derive(Clone)]
+struct Stored(std::sync::Arc<std::sync::Mutex<(Vec<u8>, Validators)>>);
+
+impl Stored {
+    fn new(archive: Vec<u8>, validators: Validators) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new((
+            archive, validators,
+        ))))
+    }
+
+    fn replace(&self, archive: Vec<u8>, validators: Validators) {
+        *self.0.lock().unwrap() = (archive, validators);
+    }
+}
+
+impl wiremock::Respond for Stored {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let (archive, (etag, last_modified)) = self.0.lock().unwrap().clone();
+        let (if_none_match, if_modified_since) = conditions(request);
+
+        // The second header only counts without the first one
+        let is_unchanged = match if_none_match {
+            Some(if_none_match) => Some(if_none_match.as_str()) == etag,
+            None => if_modified_since.is_some() && if_modified_since.as_deref() == last_modified,
+        };
+        let mut response = if is_unchanged {
+            ResponseTemplate::new(304)
+        } else {
+            archive_response(archive)
+        };
+
+        if let Some(etag) = etag {
+            response = response.insert_header("etag", etag);
+        }
+        if let Some(last_modified) = last_modified {
+            response = response.insert_header("last-modified", last_modified);
+        }
+
+        response
+    }
+}
+
+/// The `If-None-Match` and the `If-Modified-Since` header of a request
+fn conditions(request: &wiremock::Request) -> (Option<String>, Option<String>) {
+    let header = |name: &str| {
+        request
+            .headers
+            .get(name)
+            .map(|value| value.to_str().unwrap().to_string())
+    };
+
+    (header("if-none-match"), header("if-modified-since"))
+}
+
+/// What a request with `validators` asks with
+fn asked_with((etag, last_modified): Validators) -> (Option<String>, Option<String>) {
+    (etag.map(str::to_string), last_modified.map(str::to_string))
+}
+
+/// IP2Location's two hosts: the download server, which redirects whoever has a token, and the
+/// storage host with the archives
+struct Service {
+    download: MockServer,
+    storage: MockServer,
+}
+
+impl Service {
+    async fn start(storage_response: impl wiremock::Respond + 'static) -> Self {
+        let storage = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(STORAGE_PATH))
+            .and(query_param("X-Amz-Signature", SIGNATURE))
+            .respond_with(storage_response)
+            .mount(&storage)
+            .await;
+
+        let location = format!(
+            "{}{STORAGE_PATH}?X-Amz-Signature={SIGNATURE}",
+            storage.uri()
+        );
+        let download = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(DOWNLOAD_PATH))
+            .and(query_param("file", CODE))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", location.as_str()))
+            .mount(&download)
+            .await;
+
+        Self { download, storage }
+    }
+
+    fn source(&self) -> Source {
+        source(&self.download)
+    }
+
+    /// What the storage host was asked with, one entry for each request. The download server
+    /// got as many requests, and the storage host did not learn the token from any.
+    async fn asked(&self) -> Vec<(Option<String>, Option<String>)> {
+        let requests = self.storage.received_requests().await.unwrap();
+        let redirected = self.download.received_requests().await.unwrap();
+
+        assert_eq!(requests.len(), redirected.len());
+        for request in &requests {
+            assert!(!format!("{request:?}").contains(TOKEN), "{request:?}");
+        }
+
+        requests.iter().map(conditions).collect()
+    }
+}
+
+/// What is stored of the validators, without the line that tells the URL
+fn stored_validators(version_dir: &Path) -> String {
+    let text = std::fs::read_to_string(version_dir.join(VALIDATORS_FILE)).unwrap();
+    let (url, validators) = text.split_once('\n').unwrap();
+    let fingerprint = url.strip_prefix("url: ").unwrap();
+
+    assert_eq!(fingerprint.len(), 16, "{text}");
+    assert!(fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()));
+
+    validators.to_string()
+}
+
+fn as_stored((etag, last_modified): Validators) -> String {
+    let etag = etag.map(|etag| format!("etag: {etag}\n"));
+    let last_modified = last_modified.map(|date| format!("last-modified: {date}\n"));
+
+    etag.unwrap_or_default() + &last_modified.unwrap_or_default()
+}
+
+/// Neither the token nor the signed URL of the storage host is in a file or in the name of one
+fn assert_no_secret_below(dir: &Path) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+
+        if path.is_dir() {
+            assert_no_secret_below(&path);
+            continue;
+        }
+
+        let content = std::fs::read(&path).unwrap();
+        for secret in [TOKEN, SIGNATURE, STORAGE_PATH] {
+            assert!(!path.to_str().unwrap().contains(secret));
+            assert!(
+                !content
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_bytes()),
+                "{secret} in {}",
+                path.display()
+            );
+        }
+    }
+}
+
+const NEWER_BUILD_EPOCH: u32 = CITY_BUILD_EPOCH + 30 * 24 * 60 * 60;
+const NEWER_DIR: &str = "DB11LITEMMDB_20240207";
+
+fn newer_archive() -> Vec<u8> {
+    ip2location_archive(
+        ARCHIVE_DB_NAME,
+        &mmdb_built_at(&city_mmdb(), NEWER_BUILD_EPOCH),
+    )
+}
+
+async fn init(source: Source, dir: &TempDir) -> Database {
+    Database::init(source, path_str(dir), false).await.unwrap()
+}
+
+/// What the storage host sent to identify the archive is stored with the database, and sent back
+/// to it with the next check. Its 304 ends the check: nothing is downloaded or installed, and
+/// the check was the one of the day.
+#[tokio::test]
+async fn test_update_does_not_download_an_unchanged_archive() {
+    for validators in [BOTH, (Some(ETAG), None), (None, Some(LAST_MODIFIED))] {
+        let dir = TempDir::new().unwrap();
+        let version_dir = dir.path().join(VERSION_DIR);
+        let service = Service::start(Stored::new(city_archive(), validators)).await;
+
+        let db = init(service.source(), &dir).await;
+        let installed_db = db.current();
+
+        assert_eq!(service.asked().await, vec![asked_with(NONE)]);
+        assert_eq!(
+            dir_names(&version_dir),
+            vec![DB_FILE, VALIDATORS_FILE, CHECK_FILE]
+        );
+        assert_eq!(stored_validators(&version_dir), as_stored(validators));
+        assert_no_secret_below(dir.path());
+
+        let stored = std::fs::read(version_dir.join(VALIDATORS_FILE)).unwrap();
+        set_check_time(&version_dir, 1);
+
+        for checks in 1..=2 {
+            skip(DAY).await;
+            let started = now();
+
+            // No newer version, and nothing to wait for: the updater sleeps its interval
+            assert_eq!(db.update_db(0).await.unwrap(), None);
+
+            let asked = service.asked().await;
+
+            assert_eq!(asked.len(), 1 + checks);
+            assert_eq!(asked[checks], asked_with(validators));
+            assert!(std::sync::Arc::ptr_eq(&db.current(), &installed_db));
+            assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
+            assert_eq!(
+                dir_names(&version_dir),
+                vec![DB_FILE, VALIDATORS_FILE, CHECK_FILE]
+            );
+            assert_eq!(
+                std::fs::read(version_dir.join(VALIDATORS_FILE)).unwrap(),
+                stored
+            );
+            assert!(check_time(&version_dir).unwrap() >= started);
+
+            // Held back for the rest of the day
+            assert!(db.update_db(0).await.unwrap().is_some());
+        }
+        drop(db);
+
+        // Also by a restart within the day
+        let db = init(service.source(), &dir).await;
+
+        assert!(db.update_db(0).await.unwrap().is_some());
+        assert_eq!(service.asked().await.len(), 3);
+        drop(db);
+
+        // And a restart after it asks with what was stored, whatever it removes
+        set_check_time(&version_dir, now() - DAY_SECS);
+        let db = Database::init(service.source(), path_str(&dir), true)
+            .await
+            .unwrap();
+
+        assert_eq!(db.update_db(0).await.unwrap(), None);
+        assert_eq!(service.asked().await[3], asked_with(validators));
+        assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+    }
+}
+
+#[tokio::test]
+async fn test_update_installs_a_changed_archive() {
+    let dir = TempDir::new().unwrap();
+    let archive = Stored::new(city_archive(), BOTH);
+    let service = Service::start(archive.clone()).await;
+    let db = init(service.source(), &dir).await;
+
+    archive.replace(newer_archive(), NEWER);
+    skip(DAY).await;
+    db.update_db(0).await.unwrap();
+
+    let newer_dir = dir.path().join(NEWER_DIR);
+
+    assert_eq!(db.current().base_path, newer_dir);
+    assert_eq!(dir_names(dir.path()), vec![NEWER_DIR]);
+    assert_eq!(stored_validators(&newer_dir), as_stored(NEWER));
+
+    skip(DAY).await;
+    assert_eq!(db.update_db(0).await.unwrap(), None);
+
+    assert_eq!(
+        service.asked().await,
+        vec![asked_with(NONE), asked_with(BOTH), asked_with(NEWER)]
+    );
+    assert_eq!(db.current().base_path, newer_dir);
+}
+
+/// Nothing is known of the archive then, so every check downloads it
+#[tokio::test]
+async fn test_update_downloads_from_a_server_without_validators() {
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    let service = Service::start(Stored::new(city_archive(), NONE)).await;
+    let db = init(service.source(), &dir).await;
+
+    for _ in 0..2 {
+        skip(DAY).await;
+        assert_eq!(db.update_db(0).await.unwrap(), None);
+        assert_eq!(dir_names(&version_dir), vec![DB_FILE, CHECK_FILE]);
+    }
+
+    assert_eq!(service.asked().await, vec![asked_with(NONE); 3]);
+}
+
+/// A database that was installed before validators were stored has none, and a file that was not
+/// written here is not used. The archive is downloaded once, and the file is put right.
+#[tokio::test]
+async fn test_stored_validators_that_cannot_be_used_are_ignored() {
+    for content in [
+        None,
+        Some(""),
+        Some("garbage"),
+        Some("etag: \"9a0364b9e99bb480dd25e1f0284c8555\"\n"),
+        Some("url: 0123456789abcdef\netag: \"9a0364b9e99bb480dd25e1f0284c8555\"\n"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let version_dir = dir.path().join(VERSION_DIR);
+        let service = Service::start(Stored::new(city_archive(), BOTH)).await;
+        let db = init(service.source(), &dir).await;
+        let file = version_dir.join(VALIDATORS_FILE);
+
+        match content {
+            Some(content) => std::fs::write(&file, content).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+
+        for _ in 0..2 {
+            skip(DAY).await;
+            assert_eq!(db.update_db(0).await.unwrap(), None, "{content:?}");
+            assert_eq!(stored_validators(&version_dir), as_stored(BOTH));
+        }
+
+        assert_eq!(
+            service.asked().await,
+            vec![asked_with(NONE), asked_with(NONE), asked_with(BOTH)],
+            "{content:?}"
+        );
+    }
+}
+
+/// A link in the place of the file is neither read nor written through, also if it leads to
+/// validators that could be used
+#[cfg(unix)]
+#[tokio::test]
+async fn test_stored_validators_behind_a_link_are_ignored() {
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    let outside = TempDir::new().unwrap();
+    let target = outside.path().join("target");
+    let service = Service::start(Stored::new(city_archive(), BOTH)).await;
+    let db = init(service.source(), &dir).await;
+    let file = version_dir.join(VALIDATORS_FILE);
+    let usable = std::fs::read(&file).unwrap();
+
+    std::fs::rename(&file, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+
+    skip(DAY).await;
+    assert_eq!(db.update_db(0).await.unwrap(), None);
+
+    assert_eq!(service.asked().await, vec![asked_with(NONE); 2]);
+    assert!(file.symlink_metadata().unwrap().is_file());
+    assert_eq!(std::fs::read(&file).unwrap(), usable);
+    assert_eq!(std::fs::read(&target).unwrap(), usable);
+    assert_eq!(dir_names(outside.path()), vec!["target"]);
+}
+
+/// Validators say nothing about the archive behind another URL. The token is no part of what
+/// tells the URLs apart.
+#[tokio::test]
+async fn test_stored_validators_are_for_one_url_and_any_token() {
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    let service = Service::start(Stored::new(city_archive(), BOTH)).await;
+    let other_template = format!(
+        "{}/download?file={{CODE}}&token={{TOKEN}}",
+        service.download.uri()
+    );
+    let other_token = || Ip2LocationConfig {
+        token: Some("an0therT0ken".to_string()),
+        ..ip2location_config(CODE, &service.download.uri())
+    };
+    let other_url = || Ip2LocationConfig {
+        url_template: other_template.clone(),
+        ..ip2location_config(CODE, &service.download.uri())
+    };
+
+    drop(init(service.source(), &dir).await);
+    let stored = std::fs::read(version_dir.join(VALIDATORS_FILE)).unwrap();
+
+    let mut expected = vec![asked_with(NONE)];
+
+    for (config, asked, keeps_file) in [
+        (other_token(), BOTH, true),
+        (other_url(), NONE, false),
+        // What that download brought is stored for the other URL
+        (other_url(), BOTH, false),
+        (other_token(), NONE, true),
+    ] {
+        set_check_time(&version_dir, now() - DAY_SECS);
+        let db = init(source_of(config), &dir).await;
+
+        assert_eq!(db.update_db(0).await.unwrap(), None);
+
+        expected.push(asked_with(asked));
+        assert_eq!(service.asked().await, expected);
+        assert_eq!(stored_validators(&version_dir), as_stored(BOTH));
+        assert_eq!(
+            std::fs::read(version_dir.join(VALIDATORS_FILE)).unwrap() == stored,
+            keeps_file
+        );
+    }
+}
+
+/// A database that does not load is replaced, so the archive is needed whether it has changed or
+/// not: a 304 would leave nothing to serve
+#[tokio::test]
+async fn test_init_replaces_a_broken_database_without_a_conditional_request() {
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    let service = Service::start(Stored::new(city_archive(), BOTH)).await;
+    drop(init(service.source(), &dir).await);
+
+    std::fs::write(version_dir.join(DB_FILE), b"garbage").unwrap();
+    let db = init(service.source(), &dir).await;
+
+    assert_eq!(service.asked().await, vec![asked_with(NONE); 2]);
+    assert_eq!(san_diego_lookup(&db).as_deref(), Some("San Diego"));
+    assert_eq!(stored_validators(&version_dir), as_stored(BOTH));
+
+    skip(DAY).await;
+    assert_eq!(db.update_db(0).await.unwrap(), None);
+    assert_eq!(service.asked().await[2], asked_with(BOTH));
+}
+
+/// The archive can be packed again with the same database in it. Its new validators are stored
+/// with the installed version, so it is downloaded once.
+#[tokio::test]
+async fn test_download_of_the_installed_database_stores_the_new_validators() {
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    let archive = Stored::new(city_archive(), BOTH);
+    let service = Service::start(archive.clone()).await;
+    let db = init(service.source(), &dir).await;
+    let installed_db = db.current();
+
+    archive.replace(ip2location_archive("x.mmdb", &city_mmdb()), NEWER);
+
+    for _ in 0..2 {
+        skip(DAY).await;
+        assert_eq!(db.update_db(0).await.unwrap(), None);
+
+        assert_eq!(stored_validators(&version_dir), as_stored(NEWER));
+        assert!(std::sync::Arc::ptr_eq(&db.current(), &installed_db));
+        assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
+    }
+
+    assert_eq!(
+        service.asked().await,
+        vec![asked_with(NONE), asked_with(BOTH), asked_with(NEWER)]
+    );
+}
+
+/// A 304 to a request that did not ask for one is no answer: there may be nothing to serve
+#[tokio::test]
+async fn test_a_304_that_was_not_asked_for_is_an_error() {
+    const ERROR: &str = "Bad download response status code: 304 Not Modified";
+
+    let service = Service::start(ResponseTemplate::new(304)).await;
+
+    let empty = TempDir::new().unwrap();
+    let err = Database::init(service.source(), path_str(&empty), false)
+        .await
+        .unwrap_err();
+
+    assert_eq!(message(&err), ERROR);
+    assert!(dir_names(empty.path()).is_empty());
+
+    // A broken database, also if its validators are there
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    drop(
+        init(
+            source(&server_with(Stored::new(city_archive(), BOTH), 1).await),
+            &dir,
+        )
+        .await,
+    );
+    std::fs::write(version_dir.join(DB_FILE), b"garbage").unwrap();
+    let err = Database::init(service.source(), path_str(&dir), false)
+        .await
+        .unwrap_err();
+
+    assert!(message(&err).ends_with(ERROR), "{err}");
+    assert_eq!(
+        dir_names(&version_dir),
+        vec![DB_FILE, VALIDATORS_FILE, CHECK_FILE]
+    );
+
+    // An update of a version that nothing is stored with
+    let dir = installed(CODE, 30 * DAY_SECS);
+    let db = init(service.source(), &dir).await;
+
+    assert_eq!(message(&db.update_db(0).await.unwrap_err()), ERROR);
+    assert_eq!(dir_names(dir.path()), vec![INSTALLED_DIR]);
+    assert_eq!(service.asked().await, vec![asked_with(NONE); 3]);
+}
+
+/// A mirror need not redirect. One of one's own that sends validators is asked with them too.
+#[tokio::test]
+async fn test_a_mirror_gets_conditional_requests() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/mirror/DB11LITEMMDB.zip"))
+        .respond_with(Stored::new(city_archive(), BOTH))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let url = format!("{}/mirror/{{CODE}}.zip", server.uri());
+    let config = Config::from_lookup(|key| match key {
+        "DB_PROVIDER" => Some("ip2location".to_string()),
+        "IP2LOCATION_DB_DOWNLOAD_URL" => Some(url.clone()),
+        "IP2LOCATION_TOKEN" => Some(TOKEN.to_string()),
+        _ => None,
+    })
+    .unwrap();
+    let dir = TempDir::new().unwrap();
+    let db = init(Source::from(config.provider), &dir).await;
+
+    skip(DAY).await;
+    assert_eq!(db.update_db(0).await.unwrap(), None);
+
+    let requests = server.received_requests().await.unwrap();
+
+    assert_eq!(conditions(&requests[0]), asked_with(NONE));
+    assert_eq!(conditions(&requests[1]), asked_with(BOTH));
+}
+
+/// What identifies the archive goes into a file and to the storage host. A server that puts the
+/// token there does not get it into either, and an error names neither the token nor the signed
+/// URL.
+#[tokio::test]
+async fn test_validators_do_not_hold_the_token() {
+    const ECHOED: &str = "\"file-for-t0kenS3cret\"";
+    assert!(ECHOED.contains(TOKEN));
+
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    let archive = Stored::new(city_archive(), (Some(ECHOED), Some(LAST_MODIFIED)));
+    let service = Service::start(archive).await;
+    let db = init(service.source(), &dir).await;
+
+    assert_eq!(
+        stored_validators(&version_dir),
+        as_stored((None, Some(LAST_MODIFIED)))
+    );
+    assert_no_secret_below(dir.path());
+
+    skip(DAY).await;
+    assert_eq!(db.update_db(0).await.unwrap(), None);
+    assert_eq!(
+        service.asked().await[1],
+        asked_with((None, Some(LAST_MODIFIED)))
+    );
+
+    let service = Service::start(ResponseTemplate::new(403)).await;
+    set_check_time(&version_dir, now() - DAY_SECS);
+    let db = init(service.source(), &dir).await;
+
+    assert_eq!(
+        message(&db.update_db(0).await.unwrap_err()),
+        "Bad download response status code: 403 Forbidden"
+    );
+    assert_no_secret_below(dir.path());
+}
+
+/// A check that ends with a 304 is followed by the next one an update interval later
+#[tokio::test]
+async fn test_updater_keeps_the_update_interval_after_a_304() {
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    let dir = TempDir::new().unwrap();
+    let service = Service::start(Stored::new(city_archive(), BOTH)).await;
+    drop(init(service.source(), &dir).await);
+    std::fs::remove_file(dir.path().join(VERSION_DIR).join(CHECK_FILE)).unwrap();
+
+    let db = actix_web::web::Data::new(init(service.source(), &dir).await);
+    let updater = tokio::spawn(start_db_update_daemon(db, 2 * DAY_SECS));
+
+    assert!(received(&service.storage, 2).await);
+    settle().await;
+
+    // The server may be asked again after 24 hours, the update is due after 48
+    skip(47 * HOUR).await;
+    settle().await;
+    assert_eq!(service.asked().await.len(), 2);
+
+    skip(2 * HOUR).await;
+    assert!(received(&service.storage, 3).await);
+    updater.abort();
+
+    assert_eq!(service.asked().await[1..], vec![asked_with(BOTH); 2]);
 }

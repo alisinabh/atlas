@@ -46,6 +46,21 @@ impl Validators {
         }
     }
 
+    /// Without a validator that holds one of `secrets`, for a server that echoes the request:
+    /// they are stored in a file and sent to whichever host a later download is redirected to
+    pub(super) fn without(self, secrets: &[&str]) -> Self {
+        let is_kept = |value: &String| {
+            !secrets
+                .iter()
+                .any(|secret| !secret.is_empty() && value.contains(secret))
+        };
+
+        Self {
+            etag: self.etag.filter(is_kept),
+            last_modified: self.last_modified.filter(is_kept),
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.etag.is_none() && self.last_modified.is_none()
     }
@@ -403,6 +418,21 @@ mod tests {
         other.write(dir.path(), OTHER_FINGERPRINT).await.unwrap();
 
         assert_eq!(Validators::read(dir.path(), OTHER_FINGERPRINT).await, other);
+    }
+
+    #[test]
+    fn test_validators_without_secrets() {
+        let all = || validators(Some("\"abc\""), Some("Mon, 08 Jan 2024 15:36:04 GMT"));
+
+        // An empty secret is none
+        assert_eq!(all().without(&[]), all());
+        assert_eq!(all().without(&["", "abcd"]), all());
+        assert_eq!(
+            all().without(&["x", "abc"]),
+            validators(None, Some("Mon, 08 Jan 2024 15:36:04 GMT"))
+        );
+        assert_eq!(all().without(&["2024"]), validators(Some("\"abc\""), None));
+        assert!(all().without(&["GMT", "\""]).is_empty());
     }
 
     #[test]

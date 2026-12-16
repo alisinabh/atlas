@@ -4,8 +4,8 @@ use super::replace_file;
 use std::io;
 use std::path::Path;
 
-/// When the download server was last asked for a database, as a Unix time. A source whose every
-/// check is a counted download writes it into the version directory that a restart loads, so the
+/// When the download server was last asked for a database, as a Unix time. A source whose check
+/// may be a counted download writes it into the version directory that a restart loads, so the
 /// time between two checks holds across a restart. It is installed and removed with its version
 /// directory. Without it, or with one that cannot be used, the first update after a restart asks
 /// the server.
