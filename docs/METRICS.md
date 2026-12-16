@@ -4,9 +4,6 @@ Atlas can serve metrics in the Prometheus text format: lookups by lookup type, `
 long they take, the lookups answered with an error, the database that is served and how its updates
 go. They are off by default: then nothing is counted and no port is opened.
 
-Metrics are not in a release yet: until a release includes them, use the `main` image tag, see
-[Choosing an image version](../README.md#choosing-an-image-version).
-
 ## Enabling them
 
 | Variable | Default | Description |
@@ -147,7 +144,7 @@ An excerpt of a scrape after a lookup of two addresses with `city`, a lookup of 
 ```
 # HELP atlas_build_info The version of Atlas, always 1
 # TYPE atlas_build_info gauge
-atlas_build_info{version="0.1.0"} 1
+atlas_build_info{version="0.2.0"} 1
 # HELP atlas_database_info The database that is served, always 1: its provider (DB_PROVIDER), the host:port of DB_DOWNLOAD_URL for the url provider, its name and its file format
 # TYPE atlas_database_info gauge
 atlas_database_info{provider="maxmind",server="",name="GeoIP2-City-Test",format="mmdb"} 1
