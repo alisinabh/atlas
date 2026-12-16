@@ -14,11 +14,9 @@ so your services get current IP data without handling database files themselves.
 
 Learn more about Atlas in [**my blog post here**](https://hackernoon.com/ip-geo-location-local-database-vs-remote-apifinding-the-middle-ground-with-atlas).
 
-| | |
-|---|---|
-| Docker image | [`alisinabh/atlas`](https://hub.docker.com/r/alisinabh/atlas) |
-| Source | https://github.com/alisinabh/atlas |
-| Live demo and API docs | https://atlas-rs.fly.dev/swagger-ui/ |
+- **Docker image:** [`alisinabh/atlas`](https://hub.docker.com/r/alisinabh/atlas)
+- **Source:** https://github.com/alisinabh/atlas
+- **Live demo and API docs:** https://atlas-rs.fly.dev/swagger-ui/
 
 This is not MongoDB Atlas or Ariga's Atlas schema tool.
 
