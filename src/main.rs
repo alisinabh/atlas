@@ -1,9 +1,13 @@
+use std::future;
 use std::io::{Error, ErrorKind, Result};
+use std::sync::Arc;
 
 use atlas_rs::api_docs;
 use atlas_rs::config::Config;
+use atlas_rs::metrics::Metrics;
 use atlas_rs::services::lookup::LookupSettings;
 use atlas_rs::source::Source;
+use futures_util::future::Either;
 use tokio::io::AsyncWriteExt;
 
 const SPEC_FILENAME: &str = "openapi-spec.json";
@@ -27,16 +31,41 @@ async fn main() -> Result<()> {
                 Error::other(format!("Failed to load/initialize database: {reason}"))
             })?;
 
+            let metrics = config.metrics_port.map(|_| Arc::new(Metrics::default()));
+
+            let metrics_server = match (config.metrics_port, &metrics) {
+                (Some(port), Some(metrics)) => {
+                    println!("Serving metrics on {}:{port}/metrics", config.host);
+
+                    Either::Left(atlas_rs::start_metrics_server(
+                        database.clone(),
+                        metrics.clone(),
+                        &config.host,
+                        port,
+                    ))
+                }
+                _ => Either::Right(future::pending()),
+            };
+
             tokio::select! {
                 // Start Database Updater Daemon
-                _ = atlas_rs::start_db_refresher(database.clone(), config.update_interval) => {}
+                _ = atlas_rs::start_db_refresher(
+                    database.clone(),
+                    config.update_interval,
+                    metrics.clone(),
+                ) => {}
+                // Start Metrics Server, if metrics are enabled
+                _ = metrics_server => {}
                 // Start Server
                 _ = atlas_rs::start_server(
                     database,
                     &config.host,
                     config.port,
                     config.swagger_ui_enabled,
-                    LookupSettings { cache_max_age: config.lookup_cache_max_age },
+                    LookupSettings {
+                        cache_max_age: config.lookup_cache_max_age,
+                        metrics,
+                    },
                 ) => {}
             }
 

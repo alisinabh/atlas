@@ -32,7 +32,10 @@ async fn setup_with(
     let service = test::init_service(
         App::new()
             .app_data(app_data.clone())
-            .app_data(Data::new(LookupSettings { cache_max_age }))
+            .app_data(Data::new(LookupSettings {
+                cache_max_age,
+                metrics: None,
+            }))
             .service(atlas_rs::services::lookup::handle),
     )
     .await;
@@ -545,6 +548,7 @@ async fn setup_bin(
             .app_data(app_data)
             .app_data(Data::new(LookupSettings {
                 cache_max_age: DEFAULT_CACHE_MAX_AGE,
+                metrics: None,
             }))
             .service(atlas_rs::services::lookup::handle),
     )

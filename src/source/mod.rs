@@ -64,6 +64,24 @@ pub struct Fetched {
 }
 
 impl Source {
+    /// The value of `DB_PROVIDER` that selects this source
+    pub fn provider(&self) -> &'static str {
+        match self {
+            Self::Maxmind(_) => "maxmind",
+            Self::Ip2Location(_) => "ip2location",
+            Self::Url(_) => "url",
+        }
+    }
+
+    /// The host and the port that the database is downloaded from, as `host:port`. Only the URL
+    /// source gives them, see `UrlSource::server`.
+    pub fn server(&self) -> Option<&str> {
+        match self {
+            Self::Maxmind(_) | Self::Ip2Location(_) => None,
+            Self::Url(source) => source.server(),
+        }
+    }
+
     /// The prefix of the version directories of this database: `{name}_{version}`
     pub fn name(&self) -> &str {
         match self {

@@ -1838,7 +1838,7 @@ async fn test_updater_checks_when_the_day_is_over_after_a_restart() {
         .await
         .unwrap();
     let db = actix_web::web::Data::new(db);
-    let updater = tokio::spawn(start_db_update_daemon(db.clone(), DAY_SECS));
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), DAY_SECS, None));
 
     settle().await;
     assert_eq!(requests().await, 0);
@@ -1883,7 +1883,7 @@ async fn test_updater_keeps_the_update_interval_after_a_check() {
         .await
         .unwrap();
     let db = actix_web::web::Data::new(db);
-    let updater = tokio::spawn(start_db_update_daemon(db.clone(), 2 * DAY_SECS));
+    let updater = tokio::spawn(start_db_update_daemon(db.clone(), 2 * DAY_SECS, None));
 
     assert!(received(&server, 1).await);
     for _ in 0..500 {
@@ -2986,7 +2986,7 @@ async fn test_updater_keeps_the_update_interval_after_a_304() {
     std::fs::remove_file(dir.path().join(VERSION_DIR).join(CHECK_FILE)).unwrap();
 
     let db = actix_web::web::Data::new(init(service.source(), &dir).await);
-    let updater = tokio::spawn(start_db_update_daemon(db, 2 * DAY_SECS));
+    let updater = tokio::spawn(start_db_update_daemon(db, 2 * DAY_SECS, None));
 
     assert!(received(&service.storage, 2).await);
     settle().await;

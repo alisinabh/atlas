@@ -33,6 +33,7 @@ for example https://github.com/alisinabh/atlas/blob/v0.1.0/README.md.
 - Low memory footprint: a single small binary; the database is the only sizeable thing it holds in memory.
 - Configurable: choose the provider, then the MaxMind edition (GeoLite2, GeoIP2, Enterprise, ISP, ...),
   the IP2Location package or the URL of the database to serve.
+- Opt-in Prometheus metrics on a port of their own, see [Metrics](#metrics).
 
 ## Quick start
 
@@ -239,6 +240,17 @@ Atlas generates an OpenAPI 3.1 specification. With `SWAGGER_UI_ENABLED=true` an 
 `/api-docs/openapi.json` and a Swagger UI at `/swagger-ui/`. The `main` branch is hosted at
 https://atlas-rs.fly.dev/api-docs/openapi.json and https://atlas-rs.fly.dev/swagger-ui/.
 
+## Metrics
+
+Atlas can serve Prometheus metrics: lookups and their duration by lookup type, `raw` included,
+errors by code, the database that is served, and the runs of its updater: one in progress, and how
+long each took. They are off by default. `METRICS_ENABLED=true` serves them at `/metrics` on
+`METRICS_PORT` (`9090`), not on `PORT`. The endpoint has no authentication, so keep that port
+reachable for your Prometheus only.
+
+[docs/METRICS.md](docs/METRICS.md) describes every metric, with example queries and what counting
+costs a lookup.
+
 ## Deploying
 
 Ready to use examples:
@@ -250,7 +262,8 @@ Ready to use examples:
 
 ### What to know before you write your own
 
-- **Port:** Atlas listens on `0.0.0.0:8080` (`HOST`, `PORT`).
+- **Port:** Atlas listens on `0.0.0.0:8080` (`HOST`, `PORT`). With metrics enabled, it also
+  listens on `METRICS_PORT`, `9090` by default, see [Metrics](#metrics).
 - **No authentication and no rate limiting.** Keep it on a private network, next to the services
   that call it. Do not expose it to the internet.
 - **Startup:** Atlas only starts listening once a database is loaded. On an empty `DB_PATH` it
@@ -340,6 +353,8 @@ Atlas is configured through environment variables only.
 | `PORT` | `8080` | Port to listen on. |
 | `SWAGGER_UI_ENABLED` | `false` | `true` serves Swagger UI at `/swagger-ui/` and the specification at `/api-docs/openapi.json`. |
 | `LOOKUP_CACHE_MAX_AGE_SECONDS` | `3600` | How long clients and proxies may cache lookup responses, sent as `Cache-Control: public, max-age=...`. `0` sends no `Cache-Control` header. |
+| `METRICS_ENABLED` | `false` | `true` serves Prometheus metrics at `/metrics` on `METRICS_PORT`, see [Metrics](#metrics). |
+| `METRICS_PORT` | `9090` | Port of the metrics, on the address of `HOST`. Must differ from `PORT`. Only read with `METRICS_ENABLED=true`. |
 
 Boolean values must be exactly `true` or `false`. An invalid value stops Atlas at startup with an error
 that names the variable.

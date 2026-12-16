@@ -35,6 +35,40 @@ pub enum LookupType {
     Raw,
 }
 
+impl LookupType {
+    /// Every lookup type, in the order of declaration: `ALL[lookup_type as usize] == lookup_type`
+    pub const ALL: [Self; 11] = [
+        Self::AnonymousIp,
+        Self::Asn,
+        Self::City,
+        Self::ConnectionType,
+        Self::Country,
+        Self::DensityIncome,
+        Self::Enterprise,
+        Self::Ip2Location,
+        Self::Ip2Proxy,
+        Self::Isp,
+        Self::Raw,
+    ];
+
+    /// The `lookup_type` of a request, the value that `from_str` parses
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AnonymousIp => "anonymous_ip",
+            Self::Asn => "asn",
+            Self::City => "city",
+            Self::ConnectionType => "connection_type",
+            Self::Country => "country",
+            Self::DensityIncome => "density_income",
+            Self::Enterprise => "enterprise",
+            Self::Ip2Location => "ip2location",
+            Self::Ip2Proxy => "ip2proxy",
+            Self::Isp => "isp",
+            Self::Raw => "raw",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidLookupType;
 
@@ -101,6 +135,14 @@ impl Engine {
         match self {
             Self::Mmdb(engine) => engine.build_epoch(),
             Self::Ip2Location(engine) => engine.build_epoch(),
+        }
+    }
+
+    /// The file format, the extension of the database file: `mmdb` or `bin`
+    pub fn format(&self) -> &'static str {
+        match self {
+            Self::Mmdb(_) => MMDB_EXT,
+            Self::Ip2Location(_) => BIN_EXT,
         }
     }
 

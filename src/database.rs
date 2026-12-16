@@ -162,6 +162,16 @@ impl Database {
         self.source.name()
     }
 
+    /// The value of `DB_PROVIDER` that the database comes from
+    pub fn provider(&self) -> &'static str {
+        self.source.provider()
+    }
+
+    /// The `host:port` that the database is downloaded from, for `DB_PROVIDER=url` only
+    pub fn server(&self) -> Option<&str> {
+        self.source.server()
+    }
+
     /// Returns the currently active database. Lookups keep working on it even if it gets swapped.
     pub fn current(&self) -> Arc<LoadedDatabase> {
         self.db.load_full()
