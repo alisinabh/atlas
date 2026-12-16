@@ -27,6 +27,12 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    # The Demo environment accepts deployments from main only. Its URL is the
+    # link GitHub shows on the deployment.
+    environment:
+      name: Demo
+      url: https://atlas-rs.fly.dev
+
     concurrency: deploy-group
 
     steps:
