@@ -35,7 +35,30 @@ for example https://github.com/alisinabh/atlas/blob/v0.2.0/README.md.
 
 ## Quick start
 
-You need a MaxMind account ID and license key. GeoLite2 databases are free:
+Try it without an account, with the free [DB-IP Lite](https://db-ip.com/db/lite.php) City database:
+
+```
+docker run --rm \
+  -e DB_PROVIDER=url \
+  -e DB_NAME=dbip-city \
+  -e DB_DOWNLOAD_URL=https://download.db-ip.com/free/dbip-city-lite-$(date -u +%Y-%m).mmdb.gz \
+  -p 8080:8080 \
+  alisinabh/atlas:v0.2.0
+```
+
+DB-IP names each monthly release by its month and removes old ones, so `$(date -u +%Y-%m)` puts the
+current month into the URL. If the download fails in the first days of a month, the new release may
+not be out yet: use the month before. Atlas downloads the database, about 60 MB, before it starts
+listening. DB-IP Lite requires attribution, see [Database licences](#database-licences).
+
+Replace `v0.2.0` with the newest release, see [Choosing an image version](#choosing-an-image-version).
+Then look up an address:
+
+```
+curl http://localhost:8080/geoip/lookup/city/8.8.8.8
+```
+
+With MaxMind, you need an account ID and license key. GeoLite2 databases are free:
 https://dev.maxmind.com/geoip/geolite2-free-geolocation-data
 
 ```
@@ -46,12 +69,7 @@ docker run --rm \
   alisinabh/atlas:v0.2.0
 ```
 
-Replace `v0.2.0` with the newest release, see [Choosing an image version](#choosing-an-image-version).
-Then look up an address:
-
-```
-curl http://localhost:8080/geoip/lookup/city/8.8.8.8
-```
+For IP2Location and other databases, see [Providers](#providers).
 
 ## Providers
 
