@@ -1,16 +1,17 @@
 mod common;
 
 use atlas_rs::download_utils::{
-    AlreadyDownloaded, download_with_basic_auth, extract_db, sanitize_archive_filename,
-    validate_download_url,
+    AlreadyDownloaded, download_with_basic_auth, extract_db, extract_db_from_zip,
+    sanitize_archive_filename, validate_download_url,
 };
-use common::{ACCOUNT_ID, CITY_VARIANT, LICENSE_KEY};
+use common::{ACCOUNT_ID, CITY_VARIANT, LICENSE_KEY, zip_archive};
 use tempfile::TempDir;
 use wiremock::matchers::{basic_auth, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DIR_NAME: &str = "GeoIP2-City-Test_2";
 const ALLOW_HTTP_VAR: &str = "MAXMIND_DB_DOWNLOAD_ALLOW_HTTP";
+const ALLOW_HTTP: Option<&str> = Some(ALLOW_HTTP_VAR);
 
 async fn download(server: &MockServer, dir: &TempDir) -> Result<String, atlas_rs::BoxError> {
     download_with_basic_auth(
@@ -59,21 +60,22 @@ fn test_sanitize_archive_filename() {
 
 #[test]
 fn test_validate_download_url() {
-    assert!(validate_download_url("https://download.maxmind.com/x", false, ALLOW_HTTP_VAR).is_ok());
-    assert!(validate_download_url("http://localhost:1234/x", false, ALLOW_HTTP_VAR).is_ok());
-    assert!(validate_download_url("http://127.0.0.1:1234/x", false, ALLOW_HTTP_VAR).is_ok());
-    assert!(validate_download_url("http://[::1]:1234/x", false, ALLOW_HTTP_VAR).is_ok());
+    assert!(validate_download_url("https://download.maxmind.com/x", false, ALLOW_HTTP).is_ok());
+    assert!(validate_download_url("http://localhost:1234/x", false, ALLOW_HTTP).is_ok());
+    assert!(validate_download_url("http://127.0.0.1:1234/x", false, ALLOW_HTTP).is_ok());
+    assert!(validate_download_url("http://[::1]:1234/x", false, ALLOW_HTTP).is_ok());
 
-    assert!(validate_download_url("http://download.maxmind.com/x", false, ALLOW_HTTP_VAR).is_err());
-    assert!(validate_download_url("http://localhost.evil.com/x", false, ALLOW_HTTP_VAR).is_err());
-    assert!(validate_download_url("ftp://download.maxmind.com/x", false, ALLOW_HTTP_VAR).is_err());
-    assert!(validate_download_url("nonsense", false, ALLOW_HTTP_VAR).is_err());
+    assert!(validate_download_url("http://download.maxmind.com/x", false, ALLOW_HTTP).is_err());
+    assert!(validate_download_url("http://localhost.evil.com/x", false, ALLOW_HTTP).is_err());
+    assert!(validate_download_url("ftp://download.maxmind.com/x", false, ALLOW_HTTP).is_err());
+    assert!(validate_download_url("nonsense", false, ALLOW_HTTP).is_err());
 }
 
 #[test]
 fn test_validate_download_url_names_the_given_variable() {
     for var in [ALLOW_HTTP_VAR, "OTHER_ALLOW_HTTP"] {
-        let err = validate_download_url("http://download.maxmind.com/x", false, var).unwrap_err();
+        let err =
+            validate_download_url("http://download.maxmind.com/x", false, Some(var)).unwrap_err();
 
         assert_eq!(
             err.to_string(),
@@ -82,14 +84,46 @@ fn test_validate_download_url_names_the_given_variable() {
     }
 }
 
+/// A provider without a variable that allows plain http: loopback hosts only, and the error names
+/// no variable
+#[test]
+fn test_validate_download_url_without_an_allow_http_variable() {
+    assert!(validate_download_url("https://www.ip2location.com/x", false, None).is_ok());
+    assert!(validate_download_url("http://127.0.0.1:1234/x", false, None).is_ok());
+
+    let err = validate_download_url("http://www.ip2location.com/x", false, None).unwrap_err();
+
+    assert_eq!(err.to_string(), "insecure URL scheme \"http\", use https");
+}
+
+/// The URL may hold a token
+#[test]
+fn test_validate_download_url_errors_do_not_quote_the_url() {
+    for url in [
+        "http://mirror.example/download?token=s3cret",
+        "ftp://mirror.example/download?token=s3cret",
+        "//mirror.example/download?token=s3cret",
+        "https://mirror.example:port/s3cret",
+        "https://s3cret@:443/",
+        "s3cret",
+    ] {
+        for allow_http_var in [None, ALLOW_HTTP] {
+            let err = validate_download_url(url, false, allow_http_var).unwrap_err();
+
+            assert!(!err.to_string().contains("s3cret"), "{err}");
+            assert!(!format!("{err:?}").contains("s3cret"), "{err:?}");
+        }
+    }
+}
+
 #[test]
 fn test_validate_download_url_allow_http() {
-    assert!(validate_download_url("http://mirror.internal:8080/x", true, ALLOW_HTTP_VAR).is_ok());
-    assert!(validate_download_url("https://download.maxmind.com/x", true, ALLOW_HTTP_VAR).is_ok());
+    assert!(validate_download_url("http://mirror.internal:8080/x", true, ALLOW_HTTP).is_ok());
+    assert!(validate_download_url("https://download.maxmind.com/x", true, ALLOW_HTTP).is_ok());
 
     // Only plain http is unlocked, not other schemes
-    assert!(validate_download_url("ftp://mirror.internal/x", true, ALLOW_HTTP_VAR).is_err());
-    assert!(validate_download_url("nonsense", true, ALLOW_HTTP_VAR).is_err());
+    assert!(validate_download_url("ftp://mirror.internal/x", true, ALLOW_HTTP).is_err());
+    assert!(validate_download_url("nonsense", true, ALLOW_HTTP).is_err());
 }
 
 #[tokio::test]
@@ -335,4 +369,66 @@ async fn test_extract_db_without_mmdb_fails() {
     let err = extract_db(dir.path(), &archive).await.unwrap_err();
 
     assert!(err.to_string().contains("no .mmdb file"), "{err}");
+}
+
+/// The file is taken by its extension and stored under the name the caller gives it, which says
+/// what the extension has to be
+#[tokio::test]
+async fn test_extract_db_from_zip() {
+    for (entry, target, extracted) in [
+        ("dir/IP2LOCATION-LITE-DB11.MMDB", "DB11LITEMMDB.mmdb", true),
+        ("x.mmdb", "x.MMDB", true),
+        ("IP2LOCATION-LITE-DB11.BIN", "DB11LITEBIN.bin", true),
+        ("x.bin", "DB11LITEBIN.bin", true),
+        ("x.BIN", "DB11LITEMMDB.mmdb", false),
+        ("x.mmdb", "DB11LITEBIN.bin", false),
+        ("x.mmdb", "no-extension", false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let archive_path = dir.path().join("download.zip");
+        let target_path = dir.path().join(target);
+        std::fs::write(
+            &archive_path,
+            zip_archive(&[("README.TXT", b"readme"), (entry, b"a database")]),
+        )
+        .unwrap();
+
+        let result = extract_db_from_zip(&archive_path, &target_path, 1024).await;
+
+        if extracted {
+            result.unwrap();
+
+            assert_eq!(std::fs::read(&target_path).unwrap(), b"a database");
+        } else {
+            let err = result.unwrap_err().to_string();
+
+            assert!(
+                err.starts_with("Failed to extract archive: its database file is a ."),
+                "{err}"
+            );
+            assert!(!target_path.exists());
+        }
+        // The archive is the caller's to remove, and nothing else is extracted
+        assert_eq!(
+            common::dir_names(dir.path()).len(),
+            1 + usize::from(extracted)
+        );
+    }
+}
+
+/// A file that is in the way is not overwritten
+#[tokio::test]
+async fn test_extract_db_from_zip_keeps_an_existing_file() {
+    let dir = TempDir::new().unwrap();
+    let archive_path = dir.path().join("download.zip");
+    let target_path = dir.path().join("x.mmdb");
+    std::fs::write(&archive_path, zip_archive(&[("x.mmdb", b"a database")])).unwrap();
+    std::fs::write(&target_path, b"earlier").unwrap();
+
+    assert!(
+        extract_db_from_zip(&archive_path, &target_path, 1024)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&target_path).unwrap(), b"earlier");
 }
