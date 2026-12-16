@@ -16,8 +16,9 @@ services:
     environment:
       DB_PROVIDER: ip2location
       IP2LOCATION_TOKEN: ${IP2LOCATION_TOKEN:?set IP2LOCATION_TOKEN}
-      # One database per instance, a package in MMDB format. DB11LITEMMDB answers `city` and
-      # `country`, DB1LITEMMDB `country` and DBASNLITEMMDB `asn`. `raw` answers any of them.
+      # One database per instance. DB11LITEMMDB answers `city` and `country`, DB1LITEMMDB
+      # `country` and DBASNLITEMMDB `asn`. A BIN package answers `ip2location` (e.g. DB11LITEBIN)
+      # or `ip2proxy` (e.g. PX11LITEBIN), not `city`. `raw` answers any package.
       IP2LOCATION_DB_CODE: DB11LITEMMDB
       DB_REMOVE_OLD_VERSIONS: "true"
     volumes:

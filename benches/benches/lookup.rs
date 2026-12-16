@@ -4,10 +4,13 @@
 //! `ATLAS_BENCH_DB_VARIANT` is set too. Cargo runs benchmarks in `benches/`, so a relative path
 //! starts there. The test database is tiny, so only numbers of a real GeoLite2-City database are
 //! worth comparing.
+//!
+//! If `ATLAS_BENCH_BIN_PATH` names an IP2Location BIN file, its lookup type is measured as well,
+//! under the name of the file. No BIN database is committed, so there is no default for it.
 
 use atlas_rs::config::MaxmindConfig;
 use atlas_rs::database::Database;
-use atlas_rs::engine::LookupType;
+use atlas_rs::engine::{Engine, LookupType, Product};
 use atlas_rs::network_utils::SpecialIPCheck;
 use atlas_rs::services;
 use atlas_rs::source::{MaxmindSource, Source};
@@ -52,6 +55,21 @@ fn load_db() -> Database {
         .unwrap()
         .block_on(Database::init(source, &base_path, false))
         .unwrap()
+}
+
+/// The BIN file of `ATLAS_BENCH_BIN_PATH` under its name, and the lookup type of its product
+fn load_bin() -> Option<(String, Engine, &'static str)> {
+    let path = env::var("ATLAS_BENCH_BIN_PATH").ok()?;
+    let path = Path::new(&path);
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let engine = Engine::open(path).unwrap();
+    let lookup_type = match &engine {
+        Engine::Ip2Location(bin) if bin.product() == Product::Ip2Proxy => "ip2proxy",
+        Engine::Ip2Location(_) => "ip2location",
+        Engine::Mmdb(_) => panic!("ATLAS_BENCH_BIN_PATH is not a BIN file"),
+    };
+
+    Some((name, engine, lookup_type))
 }
 
 /// Publicly routable IPv4 addresses without duplicates, from a fixed seed so runs are comparable
@@ -100,6 +118,36 @@ fn lookup(c: &mut Criterion) {
 
             group.bench_function(*name, |b| {
                 b.iter(|| response_body(black_box(&db), black_box(lookup_type), black_box(ips)));
+            });
+        }
+
+        group.finish();
+    }
+
+    // Straight on the engine, so without the `current()` of the cases above
+    if let Some((name, engine, lookup_type)) = load_bin() {
+        let mut group = c.benchmark_group(format!("{name}/{lookup_type}"));
+        let lookup_type: LookupType = lookup_type.parse().unwrap();
+
+        for (name, ips) in &cases {
+            let body = services::lookup::response_body(&engine, lookup_type, ips);
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let found = body["results"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|record| !record.is_null())
+                .count();
+            println!("{name}: {found} of {} addresses found", ips.len());
+
+            group.bench_function(*name, |b| {
+                b.iter(|| {
+                    services::lookup::response_body(
+                        black_box(&engine),
+                        black_box(lookup_type),
+                        black_box(ips),
+                    )
+                });
             });
         }
 

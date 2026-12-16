@@ -1,11 +1,16 @@
+mod ip2location;
 mod mmdb;
 
+pub use ip2location::{Ip2LocationEngine, Product};
 pub use mmdb::MmdbEngine;
 
 use crate::{BoxError, network_utils::SpecialIPCheck};
 use std::{error::Error, fmt, io::Write, net::IpAddr, path::Path, str::FromStr};
 
 pub(crate) const MMDB_EXT: &str = "mmdb";
+
+/// IP2Location's own database format
+pub(crate) const BIN_EXT: &str = "bin";
 
 /// The longest record that is written, as JSON. The largest record of a GeoLite2-City database has
 /// 1824 bytes, so this only stops a database that is built to answer with a huge body.
@@ -21,6 +26,10 @@ pub enum LookupType {
     Country,
     DensityIncome,
     Enterprise,
+    /// The record of an IP2Location BIN file of the product IP2Location
+    Ip2Location,
+    /// The record of an IP2Location BIN file of the product IP2Proxy
+    Ip2Proxy,
     Isp,
     /// The record as it is stored in the database, whatever its layout
     Raw,
@@ -49,6 +58,8 @@ impl FromStr for LookupType {
             "country" => Ok(Self::Country),
             "density_income" => Ok(Self::DensityIncome),
             "enterprise" => Ok(Self::Enterprise),
+            "ip2location" => Ok(Self::Ip2Location),
+            "ip2proxy" => Ok(Self::Ip2Proxy),
             "isp" => Ok(Self::Isp),
             "raw" => Ok(Self::Raw),
             _ => Err(InvalidLookupType),
@@ -62,6 +73,7 @@ impl FromStr for LookupType {
 #[derive(Debug)]
 pub enum Engine {
     Mmdb(MmdbEngine),
+    Ip2Location(Ip2LocationEngine),
 }
 
 impl Engine {
@@ -73,8 +85,12 @@ impl Engine {
             Some(ext) if ext.eq_ignore_ascii_case(MMDB_EXT) => {
                 Ok(Self::Mmdb(MmdbEngine::open(path)?))
             }
+            Some(ext) if ext.eq_ignore_ascii_case(BIN_EXT) => {
+                Ok(Self::Ip2Location(Ip2LocationEngine::open(path)?))
+            }
             _ => Err(format!(
-                "Unsupported database file {}: its extension is not .{MMDB_EXT}",
+                "Unsupported database file {}: its extension is neither .{MMDB_EXT} nor \
+                 .{BIN_EXT}",
                 path.display()
             )
             .into()),
@@ -84,6 +100,7 @@ impl Engine {
     pub fn build_epoch(&self) -> u64 {
         match self {
             Self::Mmdb(engine) => engine.build_epoch(),
+            Self::Ip2Location(engine) => engine.build_epoch(),
         }
     }
 
@@ -96,6 +113,7 @@ impl Engine {
     pub fn write_results(&self, lookup_type: LookupType, ips: &[IpAddr], out: &mut Vec<u8>) {
         match self {
             Self::Mmdb(engine) => engine.write_results(lookup_type, ips, out),
+            Self::Ip2Location(engine) => engine.write_results(lookup_type, ips, out),
         }
     }
 }

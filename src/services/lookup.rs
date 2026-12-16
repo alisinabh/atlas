@@ -30,8 +30,8 @@ pub struct LookupSettings {
 /// ### Lookup Type (`lookup_type`)
 ///
 /// Type of the lookup. Must be one of the below values, otherwise `INVALID_LOOKUP_TYPE` is
-/// returned. If your Maxmind DB does not contain data for the lookup type (e.g. `isp` on a City
-/// database) every result is `null`.
+/// returned. If the database does not contain data for the lookup type (e.g. `isp` on a City
+/// database, or `city` on an IP2Location database in BIN format) every result is `null`.
 ///
 /// * `anonymous_ip`
 ///
@@ -46,6 +46,17 @@ pub struct LookupSettings {
 /// * `density_income`
 ///
 /// * `enterprise`
+///
+/// * `ip2location`: for an IP2Location database in BIN format. The result has the fields of the
+///   package of the database (`country_code`, `country_name`, `region_name`, `city_name`,
+///   `latitude`, `longitude`, ...) with the values as they are stored: text without data is
+///   `-`, and `latitude` and `longitude` without data are `0.0`. `elevation` is `null` if no
+///   number is stored for it. `raw` returns the same result.
+///
+/// * `ip2proxy`: for an IP2Proxy database in BIN format. The result has the fields of the
+///   package of the database (`country_code`, `country_name`, `proxy_type`, ...) with the values
+///   as they are stored, so text without data is `-`, and `is_proxy`. `raw` returns the same
+///   result.
 ///
 /// * `isp`
 ///
@@ -74,7 +85,9 @@ pub struct LookupSettings {
 /// * the result would be longer than 64 KiB
 ///
 /// * the address is private, loopback, link-local, multicast, reserved or otherwise not publicly
-///   routable (IPv4-mapped IPv6 addresses are checked as IPv4)
+///   routable (IPv4-mapped IPv6 addresses are checked as IPv4). An IP2Location database in BIN
+///   format looks a 6to4 (`2002::/16`) or Teredo (`2001::/32`) address up as the IPv4 address
+///   that it holds, so there such an address is checked as IPv4 as well.
 ///
 /// Responses carry a `Cache-Control` header (one hour by default) unless caching is disabled with
 /// `LOOKUP_CACHE_MAX_AGE_SECONDS=0`.
