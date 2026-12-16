@@ -2,6 +2,7 @@ mod ip2location;
 mod last_check;
 mod maxmind;
 mod url;
+mod validators;
 
 pub use ip2location::Ip2LocationSource;
 pub use maxmind::MaxmindSource;
