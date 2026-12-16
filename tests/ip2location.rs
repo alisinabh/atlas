@@ -3002,3 +3002,172 @@ async fn test_updater_keeps_the_update_interval_after_a_304() {
 
     assert_eq!(service.asked().await[1..], vec![asked_with(BOTH); 2]);
 }
+
+/// An archive that cannot be unpacked and a database that does not load are not installed, and
+/// their validators are not stored: the next check asks with those of the installed version, and
+/// gets the good archive also if it is sent with the validators of the bad one
+#[tokio::test]
+async fn test_a_useless_archive_stores_no_validators() {
+    let truncated = {
+        let archive = newer_archive();
+        archive[..archive.len() / 2].to_vec()
+    };
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    let archive = Stored::new(city_archive(), BOTH);
+    let service = Service::start(archive.clone()).await;
+    let db = init(service.source(), &dir).await;
+    let installed_db = db.current();
+
+    for useless in [truncated, ip2location_archive(ARCHIVE_DB_NAME, b"garbage")] {
+        archive.replace(useless, NEWER);
+        skip(DAY).await;
+        db.update_db(0).await.unwrap_err();
+
+        assert!(std::sync::Arc::ptr_eq(&db.current(), &installed_db));
+        assert_eq!(dir_names(dir.path()), vec![VERSION_DIR]);
+        assert_eq!(stored_validators(&version_dir), as_stored(BOTH));
+    }
+
+    archive.replace(newer_archive(), NEWER);
+    skip(DAY).await;
+    assert_eq!(db.update_db(0).await.unwrap(), None);
+
+    let newer_dir = dir.path().join(NEWER_DIR);
+
+    assert_eq!(db.current().base_path, newer_dir);
+    assert_eq!(stored_validators(&newer_dir), as_stored(NEWER));
+    assert_eq!(
+        service.asked().await,
+        vec![
+            asked_with(NONE),
+            asked_with(BOTH),
+            asked_with(BOTH),
+            asked_with(BOTH)
+        ]
+    );
+}
+
+/// A version is its build date, so another database of the same date is not installed. Its
+/// validators are not those of the installed one, which keeps its own.
+#[tokio::test]
+async fn test_another_database_of_the_same_build_date_keeps_the_validators() {
+    let dir = TempDir::new().unwrap();
+    let version_dir = dir.path().join(VERSION_DIR);
+    let archive = Stored::new(city_archive(), BOTH);
+    let service = Service::start(archive.clone()).await;
+    let db = init(service.source(), &dir).await;
+    let installed_db = db.current();
+
+    archive.replace(
+        ip2location_archive(
+            ARCHIVE_DB_NAME,
+            &mmdb_built_at(&city_mmdb(), CITY_BUILD_EPOCH + 60),
+        ),
+        NEWER,
+    );
+
+    for _ in 0..2 {
+        skip(DAY).await;
+        assert_eq!(db.update_db(0).await.unwrap(), None);
+
+        assert!(std::sync::Arc::ptr_eq(&db.current(), &installed_db));
+        assert_eq!(stored_validators(&version_dir), as_stored(BOTH));
+    }
+
+    assert_eq!(
+        service.asked().await,
+        vec![asked_with(NONE), asked_with(BOTH), asked_with(BOTH)]
+    );
+}
+
+/// The server says which archive is current. An older one is installed with its validators, and
+/// so is the newer one when it is back.
+#[tokio::test]
+async fn test_update_follows_a_rollback_and_the_return() {
+    let dir = TempDir::new().unwrap();
+    let archive = Stored::new(newer_archive(), NEWER);
+    let service = Service::start(archive.clone()).await;
+    let db = init(service.source(), &dir).await;
+
+    assert_eq!(db.current().base_path, dir.path().join(NEWER_DIR));
+
+    for (body, validators, name) in [
+        (city_archive(), BOTH, VERSION_DIR),
+        (newer_archive(), NEWER, NEWER_DIR),
+    ] {
+        archive.replace(body, validators);
+        skip(DAY).await;
+        assert_eq!(db.update_db(0).await.unwrap(), None);
+
+        assert_eq!(db.current().base_path, dir.path().join(name));
+        assert_eq!(dir_names(dir.path()), vec![name]);
+        assert_eq!(
+            stored_validators(&dir.path().join(name)),
+            as_stored(validators)
+        );
+    }
+
+    assert_eq!(
+        service.asked().await,
+        vec![asked_with(NONE), asked_with(NEWER), asked_with(BOTH)]
+    );
+}
+
+/// A server that answers `If-None-Match: *` as the standard says: not modified, whatever it has
+#[derive(Clone)]
+struct MatchesAny(Stored);
+
+impl wiremock::Respond for MatchesAny {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        if conditions(request).0.as_deref() == Some("*") {
+            return ResponseTemplate::new(304);
+        }
+
+        self.0.respond(request)
+    }
+}
+
+/// An `ETag` of `*` stands for any archive. It is not sent back, also if it is stored already:
+/// the 304 to it would hide every update.
+#[tokio::test]
+async fn test_an_etag_for_any_archive_does_not_hide_an_update() {
+    for (last_modified, newer_last_modified) in [
+        (None, None),
+        (Some(LAST_MODIFIED), Some(NEWER_LAST_MODIFIED)),
+    ] {
+        for is_stored in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let version_dir = dir.path().join(VERSION_DIR);
+            let file = version_dir.join(VALIDATORS_FILE);
+            let any = (Some("*"), last_modified);
+            let archive = Stored::new(city_archive(), if is_stored { BOTH } else { any });
+            let service = Service::start(MatchesAny(archive.clone())).await;
+            let db = init(service.source(), &dir).await;
+
+            if is_stored {
+                // As an earlier build of Atlas wrote it
+                let text = std::fs::read_to_string(&file).unwrap();
+                let url = text.lines().next().unwrap();
+                std::fs::write(&file, format!("{url}\n{}", as_stored(any))).unwrap();
+            } else if last_modified.is_some() {
+                assert_eq!(
+                    stored_validators(&version_dir),
+                    as_stored((None, last_modified))
+                );
+            } else {
+                assert!(!file.exists());
+            }
+
+            archive.replace(newer_archive(), (Some("*"), newer_last_modified));
+            skip(DAY).await;
+            assert_eq!(db.update_db(0).await.unwrap(), None);
+
+            assert_eq!(db.current().base_path, dir.path().join(NEWER_DIR));
+            assert_eq!(
+                service.asked().await,
+                vec![asked_with(NONE), asked_with((None, last_modified))]
+            );
+        }
+    }
+}

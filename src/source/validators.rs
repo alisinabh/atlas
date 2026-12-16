@@ -23,6 +23,9 @@ const LAST_MODIFIED_KEY: &str = "last-modified";
 /// about 40 characters.
 const MAX_VALIDATOR_BYTES: usize = 512;
 
+/// What `If-None-Match` has in place of an `ETag` to mean any
+const ANY_ETAG: &str = "*";
+
 const URL_FINGERPRINT_CHARS: usize = 16;
 
 /// What a server said to identify the file it sent
@@ -44,6 +47,15 @@ impl Validators {
             etag: validator(ETAG),
             last_modified: validator(LAST_MODIFIED),
         }
+        .without_wildcard()
+    }
+
+    /// Without an `ETag` of `*`. `If-None-Match: *` does not ask for a file that has changed: a
+    /// server answers it with a 304 as long as it has any file at all, so no update would ever be
+    /// seen. A `Last-Modified` value next to it is still one.
+    fn without_wildcard(mut self) -> Self {
+        self.etag = self.etag.filter(|etag| etag != ANY_ETAG);
+        self
     }
 
     /// Without a validator that holds one of `secrets`, for a server that echoes the request:
@@ -125,7 +137,8 @@ impl Validators {
         text
     }
 
-    /// `None` for anything that `to_text` does not write for the URL with this fingerprint
+    /// `None` for anything that `to_text` does not write for the URL with this fingerprint. An
+    /// `ETag` of `*` was written by earlier builds: it is left out, see `without_wildcard`.
     fn parse(text: &str, url_fingerprint: &str) -> Option<Self> {
         let mut lines = text.strip_suffix('\n')?.split('\n');
 
@@ -150,7 +163,7 @@ impl Validators {
             *validator_of_key = Some(validator(value.as_bytes())?);
         }
 
-        Some(validators)
+        Some(validators.without_wildcard())
     }
 
     /// Asks for the file only if it is not the one that these validators describe. The answer is
@@ -258,6 +271,7 @@ fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::{MAX_VALIDATOR_BYTES, Validators, validator};
+    use reqwest::header::{ETAG, HeaderMap, LAST_MODIFIED};
 
     /// The fingerprint of some URL, and that of another one
     const FINGERPRINT: &str = "9c77a1974d6bf65e";
@@ -418,6 +432,41 @@ mod tests {
         other.write(dir.path(), OTHER_FINGERPRINT).await.unwrap();
 
         assert_eq!(Validators::read(dir.path(), OTHER_FINGERPRINT).await, other);
+    }
+
+    /// A server answers `If-None-Match: *` with a 304 whatever file it has
+    #[test]
+    fn test_an_etag_for_any_file_is_not_kept() {
+        const DATE: &str = "Mon, 08 Jan 2024 15:36:04 GMT";
+
+        let from_headers = |etag: &str, last_modified: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(ETAG, etag.parse().unwrap());
+            if let Some(last_modified) = last_modified {
+                headers.insert(LAST_MODIFIED, last_modified.parse().unwrap());
+            }
+            Validators::from_headers(&headers)
+        };
+        let from_file = |lines: &str| {
+            Validators::parse(&format!("url: {FINGERPRINT}\n{lines}"), FINGERPRINT).unwrap()
+        };
+
+        assert!(from_headers("*", None).is_empty());
+        assert_eq!(from_headers("*", Some(DATE)), validators(None, Some(DATE)));
+        assert!(from_file("etag: *\n").is_empty());
+        assert_eq!(
+            from_file(&format!("etag: *\nlast-modified: {DATE}\n")),
+            validators(None, Some(DATE))
+        );
+
+        // Not only a quoted one is an `ETag`
+        for etag in ["\"*\"", "W/\"*\"", "**", "a*", "5f3c-61a"] {
+            assert_eq!(from_headers(etag, None), validators(Some(etag), None));
+            assert_eq!(
+                from_file(&format!("etag: {etag}\n")),
+                validators(Some(etag), None)
+            );
+        }
     }
 
     #[test]

@@ -1922,6 +1922,13 @@ async fn test_hostile_validators_are_not_kept() {
         (b"\"caf\xe9\"", None, None),
         (b"\"a\x80\xff\"", None, None),
         (b"", None, None),
+        // Sent back, it would stand for any file
+        (b"*", None, None),
+        (
+            b"*",
+            Some(LAST_MODIFIED.as_bytes()),
+            Some(last_modified_stored.as_str()),
+        ),
         // One validator that is refused does not take the other one with it
         (
             b"\"a\tb\"",
@@ -1978,6 +1985,53 @@ async fn test_hostile_validators_are_not_kept() {
                 .replace("etag: ", "")
                 .replace("last-modified: ", "")
         );
+    }
+}
+
+/// A server that answers `If-None-Match: *` as the standard says: not modified, whatever it has
+struct MatchesAny(Published);
+
+impl Respond for MatchesAny {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        if request
+            .headers
+            .get("if-none-match")
+            .is_some_and(|etag| etag == "*")
+        {
+            return ResponseTemplate::new(304);
+        }
+
+        self.0.respond(request)
+    }
+}
+
+/// An `ETag` of `*` stands for any file. It is not sent back, also if it is stored already: the
+/// 304 to it would hide every update.
+#[tokio::test]
+async fn test_an_etag_for_any_file_does_not_hide_an_update() {
+    for is_stored in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let published = Published::new(city_mmdb(), Some("*"), None);
+        let server = server_with(MatchesAny(published.clone()), 2).await;
+        let db = Database::init(source(&server), path_str(&dir), false)
+            .await
+            .unwrap();
+
+        if is_stored {
+            // As an earlier build of Atlas wrote it
+            std::fs::write(
+                dir.path().join(VERSION_DIR).join(VALIDATORS_FILE),
+                stored(&server, "etag: *\n"),
+            )
+            .unwrap();
+        }
+
+        published.replace(mmdb_built_at(&city_mmdb(), NEWER_BUILD_EPOCH), Some("*"));
+        skip(DAY).await;
+        db.update_db(0).await.unwrap();
+
+        assert_eq!(conditions(&server, 1).await, (None, None));
+        assert_eq!(db.current().base_path, dir.path().join(NEWER_DIR));
     }
 }
 
