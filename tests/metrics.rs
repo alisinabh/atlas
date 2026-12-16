@@ -158,16 +158,37 @@ async fn test_metrics_describe_the_database_and_have_a_fixed_set_of_series() {
     );
     assert_eq!(samples[&build_info], 1.0);
 
-    for outcome in ["ok", "held_back", "failed"] {
-        let series = format!("atlas_database_update_runs_total{{outcome=\"{outcome}\"}}");
+    // No updater runs here
+    assert_eq!(samples["atlas_database_update_in_progress"], 0.0);
+    assert_eq!(
+        samples["atlas_database_update_started_timestamp_seconds"],
+        0.0
+    );
 
-        assert_eq!(samples[&series], 0.0, "{series}");
+    for outcome in ["ok", "held_back", "failed"] {
+        let label = format!("{{outcome=\"{outcome}\"}}");
+
+        for series in [
+            format!("atlas_database_update_runs_total{label}"),
+            format!("atlas_database_update_duration_seconds_count{label}"),
+            format!("atlas_database_update_duration_seconds_sum{label}"),
+            format!(
+                "atlas_database_update_duration_seconds_bucket{{outcome=\"{outcome}\",le=\"+Inf\"}}"
+            ),
+        ] {
+            assert_eq!(samples[&series], 0.0, "{series}");
+        }
     }
 
-    // Three gauges, three outcomes, three error codes, and per lookup type two counters and a
-    // histogram of 16 buckets, `+Inf`, a sum and a count
+    // Five gauges, three error codes, per outcome a counter and a histogram of 16 buckets,
+    // `+Inf`, a sum and a count, and per lookup type two counters and such a histogram
     let lookup_types = LookupType::ALL.len();
-    assert_eq!(samples.len(), 3 + 3 + 3 + lookup_types * (2 + 16 + 1 + 2));
+    let outcomes = 3;
+    assert_eq!(
+        samples.len(),
+        5 + 3 + outcomes * (1 + 16 + 1 + 2) + lookup_types * (2 + 16 + 1 + 2)
+    );
+    assert_eq!(samples.len(), 299);
 
     // Every series of a lookup type is there before the first lookup of that type
     for lookup_type in LookupType::ALL {

@@ -39,7 +39,7 @@ scrape_configs:
       - targets: ["atlas:9090"]
 ```
 
-A scrape answers about 18 KB of text.
+A scrape answers about 23 KB of text.
 
 ## The metrics
 
@@ -51,7 +51,10 @@ A scrape answers about 18 KB of text.
 | `atlas_lookup_errors_total` | counter | `code` | Lookups answered with `400` |
 | `atlas_database_info` | gauge | `provider`, `server`, `name`, `format` | Always `1`, the database that is served |
 | `atlas_database_build_timestamp_seconds` | gauge | | When the database that is served was built, as a Unix time |
-| `atlas_database_update_runs_total` | counter | `outcome` | Runs of the updater |
+| `atlas_database_update_in_progress` | gauge | | `1` while a run of the updater is in progress, otherwise `0` |
+| `atlas_database_update_started_timestamp_seconds` | gauge | | When the latest run of the updater started, as a Unix time |
+| `atlas_database_update_runs_total` | counter | `outcome` | Runs of the updater that ended |
+| `atlas_database_update_duration_seconds` | histogram | `outcome` | Time from the start of a run of the updater until it ended |
 | `atlas_build_info` | gauge | `version` | Always `1`, the version of Atlas |
 
 ### Lookups
@@ -111,12 +114,30 @@ Both are read from the database when Prometheus scrapes, so they cost lookups no
 The first run is at start, right after the database is loaded. Loading or downloading the database
 before Atlas starts serving is not a run.
 
+A run that downloads a database can take minutes, so it shows before it ends:
+`atlas_database_update_in_progress` is `1` from its start until it ends, and
+`atlas_database_update_started_timestamp_seconds` holds the time it started, with milliseconds. It
+keeps that time after the run, until the next one starts, so a run that starts and ends between two
+scrapes still shows in it. It is `0` before the first run. While a run is in progress,
+`time() - atlas_database_update_started_timestamp_seconds` is how long it has taken so far.
+
+A run is counted in `atlas_database_update_runs_total` and `atlas_database_update_duration_seconds`
+once it ends, with its outcome. Its duration holds the check, the download, unpacking, verifying and
+loading the new database, the swap and removing the old version. A run that does not ask the
+provider ends in the first bucket: in the example below it took 0.7 ms. The buckets are 10, 25, 50,
+100, 250 and 500 ms and 1, 2.5, 5, 10, 25, 50, 100, 250, 500 and 1000 s. A download may take up to
+an hour: a run longer than 1000 s is only in `+Inf`.
+
+Lookups do not wait for a run. The database that is served is swapped for the new one at once,
+and lookups in progress end on the database they started on.
+
 ### Series
 
 Label values only come from the fixed lists above and from the configuration, and an address is
-never a label. So there are always 240 series, all there from the start, the counters at `0`: 9 for
-the version, the database, the updates and the errors, and 21 for each of the 11 lookup types. The
-counters start at `0` again when Atlas restarts, which `rate` and `increase` allow for.
+never a label. So there are always 299 series, all there from the start, the counters at `0`: 11
+for the version, the database, the updates and the errors, 19 for the durations of each of the 3
+outcomes, and 21 for each of the 11 lookup types. The counters start at `0` again when Atlas
+restarts, which `rate` and `increase` allow for.
 
 ## Example
 
@@ -133,11 +154,25 @@ atlas_database_info{provider="maxmind",server="",name="GeoIP2-City-Test",format=
 # HELP atlas_database_build_timestamp_seconds When the database that is served was built, as a Unix time
 # TYPE atlas_database_build_timestamp_seconds gauge
 atlas_database_build_timestamp_seconds 1704728164
+# HELP atlas_database_update_in_progress 1 while a run of the database updater is in progress, otherwise 0
+# TYPE atlas_database_update_in_progress gauge
+atlas_database_update_in_progress 0
+# HELP atlas_database_update_started_timestamp_seconds When the latest run of the database updater started, as a Unix time. 0 before the first run.
+# TYPE atlas_database_update_started_timestamp_seconds gauge
+atlas_database_update_started_timestamp_seconds 1797441045.799
 # HELP atlas_database_update_runs_total Runs of the database updater by outcome: ok (the database is current or was updated), held_back (the source may not be asked yet) or failed
 # TYPE atlas_database_update_runs_total counter
 atlas_database_update_runs_total{outcome="ok"} 0
 atlas_database_update_runs_total{outcome="held_back"} 0
 atlas_database_update_runs_total{outcome="failed"} 1
+# HELP atlas_database_update_duration_seconds Time from the start of a run of the database updater until it ended, by outcome. Lookups do not wait for it.
+# TYPE atlas_database_update_duration_seconds histogram
+...
+atlas_database_update_duration_seconds_bucket{outcome="failed",le="0.01"} 1
+...
+atlas_database_update_duration_seconds_bucket{outcome="failed",le="+Inf"} 1
+atlas_database_update_duration_seconds_sum{outcome="failed"} 0.00068775
+atlas_database_update_duration_seconds_count{outcome="failed"} 1
 # HELP atlas_lookup_requests_total Lookups answered with 200, by lookup type
 # TYPE atlas_lookup_requests_total counter
 atlas_lookup_requests_total{lookup_type="anonymous_ip"} 0
@@ -167,7 +202,8 @@ atlas_lookup_duration_seconds_count{lookup_type="city"} 1
 ...
 ```
 
-The failed update run is the one at start: this instance had no MaxMind credentials.
+The failed update run is the one at start: this instance had no MaxMind credentials, so it ended
+before it asked MaxMind.
 
 ## Queries
 
@@ -193,6 +229,14 @@ sum by (code) (rate(atlas_lookup_errors_total[5m]))
 
 # Failed update runs in the last day
 increase(atlas_database_update_runs_total{outcome="failed"}[1d])
+
+# An update run that has been in progress for more than 30 minutes
+atlas_database_update_in_progress == 1
+  and (time() - atlas_database_update_started_timestamp_seconds) > 1800
+
+# Average time of an update run in the last day, by outcome
+sum by (outcome) (increase(atlas_database_update_duration_seconds_sum[1d]))
+  / sum by (outcome) (increase(atlas_database_update_duration_seconds_count[1d]))
 ```
 
 ## Cost

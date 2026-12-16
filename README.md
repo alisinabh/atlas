@@ -243,9 +243,10 @@ https://atlas-rs.fly.dev/api-docs/openapi.json and https://atlas-rs.fly.dev/swag
 ## Metrics
 
 Atlas can serve Prometheus metrics: lookups and their duration by lookup type, `raw` included,
-errors by code, the database that is served and the runs of its updater. They are off by default.
-`METRICS_ENABLED=true` serves them at `/metrics` on `METRICS_PORT` (`9090`), not on `PORT`. The
-endpoint has no authentication, so keep that port reachable for your Prometheus only.
+errors by code, the database that is served, and the runs of its updater: one in progress, and how
+long each took. They are off by default. `METRICS_ENABLED=true` serves them at `/metrics` on
+`METRICS_PORT` (`9090`), not on `PORT`. The endpoint has no authentication, so keep that port
+reachable for your Prometheus only.
 
 [docs/METRICS.md](docs/METRICS.md) describes every metric, with example queries and what counting
 costs a lookup.

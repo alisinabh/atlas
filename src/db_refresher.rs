@@ -3,7 +3,7 @@ use crate::metrics::{Metrics, UpdateOutcome};
 use actix_web::web;
 use std::future::Future;
 use std::sync::Arc;
-use tokio::time::{Duration, sleep};
+use tokio::time::{Duration, Instant, sleep};
 
 pub const FAILURE_RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
@@ -18,8 +18,8 @@ pub trait UpdatableDB: Send + Sync {
     ) -> impl Future<Output = Result<Option<Duration>, BoxError>> + Send;
 }
 
-/// Updates the database every `interval` seconds, the first time at once. Each run is counted
-/// in `metrics` if metrics are enabled.
+/// Updates the database every `interval` seconds, the first time at once. If metrics are
+/// enabled, `metrics` show a run while it is in progress, and count it with the time it took.
 pub async fn start_db_update_daemon(
     data: web::Data<impl UpdatableDB>,
     interval: u64,
@@ -30,7 +30,15 @@ pub async fn start_db_update_daemon(
     loop {
         println!("Checking for database updates...");
 
-        let (duration, outcome) = match data.update_db(interval).await {
+        if let Some(metrics) = &metrics {
+            metrics.record_update_start();
+        }
+
+        let started = Instant::now();
+        let result = data.update_db(interval).await;
+        let took = started.elapsed();
+
+        let (duration, outcome) = match result {
             Ok(None) => (success_update_sleep, UpdateOutcome::Ok),
             // Held back for less than an interval: the update is made when that time is over,
             // and not a whole interval later
@@ -42,7 +50,7 @@ pub async fn start_db_update_daemon(
         };
 
         if let Some(metrics) = &metrics {
-            metrics.record_update_run(outcome);
+            metrics.record_update_run(outcome, took);
         }
 
         println!("Updater sleeping for {duration:?}");
