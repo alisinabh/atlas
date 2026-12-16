@@ -24,8 +24,9 @@ Serving metrics on 0.0.0.0:9090/metrics
 
 In a container, publish `METRICS_PORT` like `PORT`, for example `-p 9090:9090` with Docker.
 
-The endpoint has no authentication, like the API. It shows the name of the database and how many
-lookups of each type are made, so keep `METRICS_PORT` reachable for your Prometheus only.
+The endpoint has no authentication, like the API. It shows the name of the database, the host and
+the port of `DB_DOWNLOAD_URL` and how many lookups of each type are made, so keep `METRICS_PORT`
+reachable for your Prometheus only.
 
 ## Scraping them
 
@@ -48,7 +49,7 @@ A scrape answers about 18 KB of text.
 | `atlas_lookup_addresses_total` | counter | `lookup_type` | Addresses in those lookups. An address that a request repeats counts each time. |
 | `atlas_lookup_duration_seconds` | histogram | `lookup_type` | Time from the start of a lookup until its body is written |
 | `atlas_lookup_errors_total` | counter | `code` | Lookups answered with `400` |
-| `atlas_database_info` | gauge | `provider`, `name`, `format` | Always `1`, the database that is served |
+| `atlas_database_info` | gauge | `provider`, `server`, `name`, `format` | Always `1`, the database that is served |
 | `atlas_database_build_timestamp_seconds` | gauge | | When the database that is served was built, as a Unix time |
 | `atlas_database_update_runs_total` | counter | `outcome` | Runs of the updater |
 | `atlas_build_info` | gauge | `version` | Always `1`, the version of Atlas |
@@ -81,6 +82,12 @@ answered with `200`.
 `atlas_database_info` has the database in its labels:
 
 - `provider`: the `DB_PROVIDER`, `maxmind`, `ip2location` or `url`
+- `server`: for `DB_PROVIDER=url`, the host and the port of `DB_DOWNLOAD_URL` as `host:port`, like
+  the `instance` label of Prometheus: `download.example.com:443`, or `[::1]:8443` for an IPv6
+  address. The port is given even where the URL leaves it out, `443` for `https` and `80` for
+  `http`. Nothing else of the URL is in it, since the rest may hold a token, and a server that a
+  download is redirected to does not change it. Empty for `maxmind` and `ip2location`, which
+  Prometheus stores as no label.
 - `name`: the name of the database, `MAXMIND_DB_VARIANT`, `IP2LOCATION_DB_CODE` or `DB_NAME`
 - `format`: its file format, `mmdb` or `bin`
 
@@ -106,10 +113,10 @@ before Atlas starts serving is not a run.
 
 ### Series
 
-Label values only come from the fixed lists above, and an address is never a label. So there are
-always 240 series, all there from the start, the counters at `0`: 9 for the version, the database,
-the updates and the errors, and 21 for each of the 11 lookup types. The counters start at `0` again
-when Atlas restarts, which `rate` and `increase` allow for.
+Label values only come from the fixed lists above and from the configuration, and an address is
+never a label. So there are always 240 series, all there from the start, the counters at `0`: 9 for
+the version, the database, the updates and the errors, and 21 for each of the 11 lookup types. The
+counters start at `0` again when Atlas restarts, which `rate` and `increase` allow for.
 
 ## Example
 
@@ -120,9 +127,9 @@ An excerpt of a scrape after a lookup of two addresses with `city`, a lookup of 
 # HELP atlas_build_info The version of Atlas, always 1
 # TYPE atlas_build_info gauge
 atlas_build_info{version="0.1.0"} 1
-# HELP atlas_database_info The database that is served, always 1: its provider (DB_PROVIDER), its name and its file format
+# HELP atlas_database_info The database that is served, always 1: its provider (DB_PROVIDER), the host:port of DB_DOWNLOAD_URL for the url provider, its name and its file format
 # TYPE atlas_database_info gauge
-atlas_database_info{provider="maxmind",name="GeoIP2-City-Test",format="mmdb"} 1
+atlas_database_info{provider="maxmind",server="",name="GeoIP2-City-Test",format="mmdb"} 1
 # HELP atlas_database_build_timestamp_seconds When the database that is served was built, as a Unix time
 # TYPE atlas_database_build_timestamp_seconds gauge
 atlas_database_build_timestamp_seconds 1704728164

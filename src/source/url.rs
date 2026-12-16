@@ -64,6 +64,8 @@ const BIN_HEADER_BYTES: usize = 64;
 #[derive(Debug)]
 pub struct UrlSource {
     config: UrlConfig,
+    /// See `server`
+    server: Option<String>,
     max_database_bytes: u64,
     download_timeout: Duration,
     /// Whether the last check downloaded the file and the next one is expected to do so again,
@@ -97,6 +99,7 @@ impl UrlSource {
         config.name = normalize_db_name(&config.name);
 
         Self {
+            server: server_of(&config.url),
             config,
             max_database_bytes: MAX_DATABASE_BYTES,
             download_timeout: DOWNLOAD_TIMEOUT,
@@ -118,6 +121,14 @@ impl UrlSource {
 
     pub fn name(&self) -> &str {
         &self.config.name
+    }
+
+    /// The host and the port of the download URL, as `host:port`, with the port of the scheme
+    /// where the URL leaves it out. Nothing else of the URL is in it: the rest may be a token.
+    /// A server that a download is redirected to does not change it. `None` for a URL that
+    /// `Config` does not accept.
+    pub fn server(&self) -> Option<&str> {
+        self.server.as_deref()
     }
 
     /// The format of the database is not known before it is downloaded, so its file is looked
@@ -406,6 +417,20 @@ fn refused_redirect(
     None
 }
 
+/// The host and the port of `url`, as `host:port`, an IPv6 address in brackets
+fn server_of(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+
+    match url.scheme() {
+        "http" | "https" => Some(format!(
+            "{}:{}",
+            url.host_str()?,
+            url.port_or_known_default()?
+        )),
+        _ => None,
+    }
+}
+
 /// Whether two URLs are of one host and port
 fn is_same_server(a: &reqwest::Url, b: &reqwest::Url) -> bool {
     a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
@@ -602,7 +627,7 @@ mod tests {
     use super::{
         MIN_SECRET_CHARS, Payload, REDIRECT_LEAVES_SERVER, REDIRECT_TO_INTERNAL_ADDRESS,
         is_bin_header, is_same_server, no_database_message, percent_decode, refused_redirect,
-        url_fingerprint, url_secrets,
+        server_of, url_fingerprint, url_secrets,
     };
     use crate::config::URL_ALLOW_HTTP_VAR;
     use crate::source::validators::fnv1a_64;
@@ -809,6 +834,41 @@ mod tests {
             no_database_message(body, None),
             "The server that the download was redirected to sent no database"
         );
+    }
+
+    #[test]
+    fn test_server_of() {
+        for (url, server) in [
+            (
+                "https://download.example.com/db.mmdb",
+                Some("download.example.com:443"),
+            ),
+            (
+                "https://download.example.com:443/db.mmdb",
+                Some("download.example.com:443"),
+            ),
+            (
+                "https://download.example.com:8443/db.mmdb",
+                Some("download.example.com:8443"),
+            ),
+            ("http://localhost/db.mmdb", Some("localhost:80")),
+            ("http://127.0.0.1:8080/db.mmdb", Some("127.0.0.1:8080")),
+            ("https://[::1]/db.mmdb", Some("[::1]:443")),
+            (
+                "https://DOWNLOAD.Example.com/db.mmdb",
+                Some("download.example.com:443"),
+            ),
+            // Neither the user, the password, the path nor the query, which may be tokens
+            (
+                "https://user:s3cret@download.example.com/dl/p4thT0ken/db?key=qu3ry#frag",
+                Some("download.example.com:443"),
+            ),
+            ("ftp://download.example.com/db.mmdb", None),
+            ("download.example.com/db.mmdb", None),
+            ("", None),
+        ] {
+            assert_eq!(server_of(url).as_deref(), server, "{url}");
+        }
     }
 
     #[test]

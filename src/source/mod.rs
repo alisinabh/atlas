@@ -73,6 +73,15 @@ impl Source {
         }
     }
 
+    /// The host and the port that the database is downloaded from, as `host:port`. Only the URL
+    /// source gives them, see `UrlSource::server`.
+    pub fn server(&self) -> Option<&str> {
+        match self {
+            Self::Maxmind(_) | Self::Ip2Location(_) => None,
+            Self::Url(source) => source.server(),
+        }
+    }
+
     /// The prefix of the version directories of this database: `{name}_{version}`
     pub fn name(&self) -> &str {
         match self {

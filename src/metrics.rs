@@ -185,14 +185,15 @@ impl Metrics {
             &mut out,
             "atlas_database_info",
             "gauge",
-            "The database that is served, always 1: its provider (DB_PROVIDER), its name and \
-             its file format",
+            "The database that is served, always 1: its provider (DB_PROVIDER), the host:port \
+             of DB_DOWNLOAD_URL for the url provider, its name and its file format",
         );
         sample(
             &mut out,
             "atlas_database_info",
             &[
                 ("provider", database.provider()),
+                ("server", database.server().unwrap_or_default()),
                 ("name", database.name()),
                 ("format", loaded.engine.format()),
             ],

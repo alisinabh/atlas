@@ -8,6 +8,7 @@ use atlas_rs::metrics::Metrics;
 use atlas_rs::services::lookup::{ErrorCode, LookupSettings};
 use std::collections::HashMap;
 use std::sync::Arc;
+use tempfile::TempDir;
 
 /// Answers `uris` with a lookup service that counts into fresh metrics, then scrapes them
 async fn metrics_after(uris: &[String]) -> HashMap<String, f64> {
@@ -143,7 +144,8 @@ async fn test_metrics_count_errors_by_code() {
 async fn test_metrics_describe_the_database_and_have_a_fixed_set_of_series() {
     let samples = metrics_after(&[]).await;
 
-    let info = r#"atlas_database_info{provider="maxmind",name="GeoIP2-City-Test",format="mmdb"}"#;
+    // Only a database of `DB_PROVIDER=url` has a server
+    let info = r#"atlas_database_info{provider="maxmind",server="",name="GeoIP2-City-Test",format="mmdb"}"#;
     assert_eq!(samples[info], 1.0);
     assert_eq!(
         samples["atlas_database_build_timestamp_seconds"],
@@ -173,5 +175,54 @@ async fn test_metrics_describe_the_database_and_have_a_fixed_set_of_series() {
             samples[&by_lookup_type("atlas_lookup_requests_total", lookup_type)],
             0.0
         );
+    }
+}
+
+/// The server of `DB_PROVIDER=url` is the host and the port of its URL, with the port of the
+/// scheme where the URL leaves it out. The rest of the URL may be a token and is not shown.
+#[actix_web::test]
+async fn test_metrics_name_the_server_of_a_url_database() {
+    const SECRETS: [&str; 4] = ["us3rname", "s3cretPass", "p4thT0ken", "qu3ryS3cret"];
+
+    for (url, server) in [
+        (
+            "https://us3rname:s3cretPass@Download.Example.com/dl/p4thT0ken/db?key=qu3ryS3cret",
+            "download.example.com:443",
+        ),
+        (
+            "https://download.example.com:8443/dl/p4thT0ken/db?key=qu3ryS3cret",
+            "download.example.com:8443",
+        ),
+        (
+            "http://127.0.0.1/dl/p4thT0ken/db?key=qu3ryS3cret",
+            "127.0.0.1:80",
+        ),
+        (
+            "https://[::1]:9443/dl/p4thT0ken/db?key=qu3ryS3cret",
+            "[::1]:9443",
+        ),
+    ] {
+        // An installed database is loaded without asking the server
+        let dir = TempDir::new().unwrap();
+        let version_dir = dir.path().join("geo-db_20200101");
+        std::fs::create_dir(&version_dir).unwrap();
+        std::fs::write(version_dir.join("geo-db.mmdb"), common::city_mmdb()).unwrap();
+
+        let source = common::url_source("geo-db", url);
+        let database = Database::init(source, dir.path().to_str().unwrap(), true)
+            .await
+            .unwrap();
+
+        let text = Metrics::default().render(&database);
+        let samples = common::metric_samples(&text);
+
+        let info = format!(
+            "atlas_database_info{{provider=\"url\",server=\"{server}\",name=\"geo-db\",format=\"mmdb\"}}"
+        );
+        assert_eq!(samples.get(&info), Some(&1.0), "{url}\n{text}");
+
+        for secret in SECRETS {
+            assert!(!text.contains(secret), "{secret} in\n{text}");
+        }
     }
 }
