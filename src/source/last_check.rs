@@ -1,8 +1,8 @@
 //! The time of the last update check, kept in a version directory so it outlasts a restart.
 
+use super::replace_file;
 use std::io;
 use std::path::Path;
-use tokio::io::AsyncWriteExt;
 
 /// When the download server was last asked for a database, as a Unix time. A source whose every
 /// check is a counted download writes it into the version directory that a restart loads, so the
@@ -55,37 +55,12 @@ pub(super) async fn put_back(version_dir: &Path, checked_before: Option<u64>) {
     }
 }
 
-/// A reader never sees half of the file: it is written next to its place and moved there.
-///
-/// The temporary file is always a new one. One that is left of a write that was cut short is
-/// removed first, and so is a link in its place, which is never written through: it may lead
-/// out of the version directory.
+/// A reader never sees half of the file, and a link in the place of the file or of its
+/// temporary file is never written through, see `replace_file`
 async fn write(version_dir: &Path, checked_at: u64) -> io::Result<()> {
-    let temporary_path = version_dir.join(TEMPORARY_FILE);
-    let _ = tokio::fs::remove_file(&temporary_path).await;
+    let text = to_text(checked_at);
 
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary_path)
-        .await?;
-
-    let mut written = file.write_all(to_text(checked_at).as_bytes()).await;
-
-    if written.is_ok() {
-        written = file.flush().await;
-    }
-    drop(file);
-
-    if written.is_ok() {
-        written = tokio::fs::rename(&temporary_path, version_dir.join(LAST_CHECK_FILE)).await;
-    }
-
-    if written.is_err() {
-        let _ = tokio::fs::remove_file(&temporary_path).await;
-    }
-
-    written
+    replace_file(version_dir, TEMPORARY_FILE, LAST_CHECK_FILE, &text).await
 }
 
 /// The time that was there before, or no file

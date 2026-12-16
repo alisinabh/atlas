@@ -12,6 +12,11 @@ pub const DEFAULT_IP2LOCATION_DB_URL: &str =
 
 pub const DEFAULT_IP2LOCATION_DB_CODE: &str = "DB11LITEMMDB";
 
+/// The variable behind `UrlConfig::allow_http`, download errors name it
+pub const URL_ALLOW_HTTP_VAR: &str = "DB_DOWNLOAD_ALLOW_HTTP";
+
+const DB_NAME_MAX_CHARS: usize = 64;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub provider: ProviderConfig,
@@ -31,6 +36,7 @@ pub struct Config {
 pub enum ProviderConfig {
     Maxmind(MaxmindConfig),
     Ip2Location(Ip2LocationConfig),
+    Url(UrlConfig),
 }
 
 #[derive(Clone)]
@@ -54,6 +60,18 @@ pub struct Ip2LocationConfig {
     pub token: Option<String>,
 }
 
+#[derive(Clone)]
+pub struct UrlConfig {
+    /// The name the database is installed under, in lower case. It names the version directories
+    /// and the database file, so it is letters, digits and hyphens only.
+    pub name: String,
+    /// Where the database file, or an archive of it, is downloaded from. It may hold a token, so
+    /// it is never printed.
+    pub url: String,
+    /// Allows a plain `http` download URL for hosts other than loopback
+    pub allow_http: bool,
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         Self::from_lookup(|key| env::var(key).ok())
@@ -65,10 +83,11 @@ impl Config {
         let provider = match var("DB_PROVIDER", "maxmind").as_str() {
             "maxmind" => ProviderConfig::Maxmind(MaxmindConfig::from_lookup(&get)?),
             "ip2location" => ProviderConfig::Ip2Location(Ip2LocationConfig::from_lookup(&get)?),
+            "url" => ProviderConfig::Url(UrlConfig::from_lookup(&get)?),
             provider => {
                 return Err(format!(
                     "Invalid DB_PROVIDER value: {provider:?}, \
-                     expected \"maxmind\" or \"ip2location\""
+                     expected \"maxmind\", \"ip2location\" or \"url\""
                 ));
             }
         };
@@ -252,6 +271,92 @@ impl fmt::Debug for Ip2LocationConfig {
             .field("code", &self.code)
             .field("url_template", &url_template)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl UrlConfig {
+    fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        // An empty value is what a compose file passes on for a variable that is not set
+        let required = |key: &str| {
+            get(key)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| format!("{key} env var not set, DB_PROVIDER=url requires it"))
+        };
+
+        let name = required("DB_NAME")?;
+        validate_db_name(&name)?;
+
+        let config = Self {
+            name: normalize_db_name(&name),
+            url: required("DB_DOWNLOAD_URL")?,
+            allow_http: parse(
+                &|key: &str| get(key).filter(|value| !value.is_empty()),
+                URL_ALLOW_HTTP_VAR,
+                "false",
+            )?,
+        };
+
+        // The reason never quotes the URL, which may hold a token
+        validate_download_url(&config.url, config.allow_http, Some(URL_ALLOW_HTTP_VAR))
+            .map_err(|reason| format!("Invalid DB_DOWNLOAD_URL value: {reason}"))?;
+
+        Ok(config)
+    }
+
+    /// The scheme, the host and the port of the URL. Everything else in it may be a token.
+    fn printable_url(&self) -> String {
+        const REDACTED: &str = "<redacted>";
+
+        let Ok(url) = reqwest::Url::parse(&self.url) else {
+            return REDACTED.to_string();
+        };
+
+        match (url.scheme(), url.host_str(), url.port()) {
+            (scheme @ ("http" | "https"), Some(host), Some(port)) => {
+                format!("{scheme}://{host}:{port}/{REDACTED}")
+            }
+            (scheme @ ("http" | "https"), Some(host), None) => {
+                format!("{scheme}://{host}/{REDACTED}")
+            }
+            _ => REDACTED.to_string(),
+        }
+    }
+}
+
+/// Whether `name` can name a database. The error names `DB_NAME`.
+///
+/// A name becomes a directory name and a file name. A `_` is not allowed in it, because it ends
+/// the name in a version directory: the versions of `a_b` would be taken for versions of `a`.
+pub(crate) fn validate_db_name(name: &str) -> Result<(), String> {
+    let is_valid = name.len() <= DB_NAME_MAX_CHARS
+        && name.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+
+    if is_valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "Invalid DB_NAME value: {name:?}, a database name has at most {DB_NAME_MAX_CHARS} \
+             letters, digits and hyphens and starts with a letter or a digit"
+        ))
+    }
+}
+
+/// Database names are lower case, for the reason that package codes are upper case: the version
+/// directories are only ever named in one way.
+pub(crate) fn normalize_db_name(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+impl fmt::Debug for UrlConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UrlConfig")
+            .field("name", &self.name)
+            .field("url", &self.printable_url())
+            .field("allow_http", &self.allow_http)
             .finish()
     }
 }

@@ -245,8 +245,10 @@ impl Database {
 
         let db_full_path = base_path.join(&fetched.version_dir);
 
+        let is_installed = version_dir_exists(base_path, &fetched.version_dir).await?;
+
         // A source may only know the version once it is downloaded
-        if broken_db.is_none() && tokio::fs::try_exists(&db_full_path).await? {
+        if broken_db.is_none() && is_installed {
             return Ok(None);
         }
 
@@ -254,7 +256,7 @@ impl Database {
         let mut db = LoadedDatabase::load_async(staged_db_path.clone(), fetched.db_file).await?;
 
         // Only reachable while replacing a broken database, see above
-        if broken_db.is_some() && tokio::fs::try_exists(&db_full_path).await? {
+        if broken_db.is_some() && is_installed {
             tokio::fs::remove_dir_all(&db_full_path).await?;
         }
 
@@ -434,6 +436,55 @@ fn is_version_dir_name(name: &str, db_name: &str) -> bool {
     is_plain_name && version.is_some_and(|version| !version.is_empty())
 }
 
+/// Whether `base_path` holds the version directory `version_dir`, under that very name.
+///
+/// A filesystem that ignores case also finds the directory of another database whose name is
+/// written in other case (`GeoIP2-City_20240108` for `geoip2-city_20240108`). That one is not
+/// the version that is asked for, and it is not to be taken for it or replaced by it: an error.
+pub(crate) async fn version_dir_exists(
+    base_path: &Path,
+    version_dir: &str,
+) -> Result<bool, BoxError> {
+    if !tokio::fs::try_exists(base_path.join(version_dir)).await? {
+        return Ok(false);
+    }
+
+    let mut names = Vec::new();
+    let mut entries = tokio::fs::read_dir(base_path).await?;
+
+    while let Some(entry) = entries.next_entry().await? {
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+
+    match name_in_other_case(names.iter().map(String::as_str), version_dir) {
+        Some(existing) => Err(format!(
+            "{} holds {existing:?}, which is the database directory {version_dir:?} in other \
+             upper and lower case and the same directory on this filesystem. Remove it or choose \
+             another database name.",
+            base_path.display()
+        )
+        .into()),
+        None => Ok(true),
+    }
+}
+
+/// The one of `names` that is `name` in other ASCII upper and lower case, unless `name` itself
+/// is among them
+fn name_in_other_case<'a>(names: impl IntoIterator<Item = &'a str>, name: &str) -> Option<&'a str> {
+    let mut other_case = None;
+
+    for existing in names {
+        if existing == name {
+            return None;
+        }
+        if existing.eq_ignore_ascii_case(name) {
+            other_case = Some(existing);
+        }
+    }
+
+    other_case
+}
+
 fn current_time_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -443,7 +494,9 @@ fn current_time_unix() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Database, STAGING_DIR, is_version_dir_name};
+    use super::{
+        Database, STAGING_DIR, is_version_dir_name, name_in_other_case, version_dir_exists,
+    };
     use crate::{
         config::MaxmindConfig,
         source::{Fetched, MaxmindSource, Source},
@@ -735,6 +788,113 @@ mod tests {
                 assert!(db.is_none());
                 assert_eq!(tree(root.path()), before);
             }
+        }
+    }
+
+    #[test]
+    fn test_name_in_other_case() {
+        for (names, other_case) in [
+            (&[][..], None),
+            (&["geo-db_20240108"][..], None),
+            (&["Geo-DB_20240108"], Some("Geo-DB_20240108")),
+            (&["GEO-DB_20240108", "unrelated"], Some("GEO-DB_20240108")),
+            // The name itself is there, whatever else is
+            (&["Geo-DB_20240108", "geo-db_20240108"], None),
+            (&["geo-db_20240108", "Geo-DB_20240108"], None),
+            (&["geo-db_20240107", "geo-db_202401080", "geo-db"], None),
+            (&["geo_db_20240108", "ge\u{f6}-db_20240108"], None),
+        ] {
+            assert_eq!(
+                name_in_other_case(names.iter().copied(), "geo-db_20240108"),
+                other_case,
+                "{names:?}"
+            );
+        }
+    }
+
+    /// Whether the filesystem of `dir` takes names in other case for the same name
+    fn ignores_case(dir: &Path) -> bool {
+        std::fs::write(dir.join("case-probe"), b"").unwrap();
+        let ignores_case = dir.join("CASE-PROBE").exists();
+        std::fs::remove_file(dir.join("case-probe")).unwrap();
+
+        ignores_case
+    }
+
+    #[tokio::test]
+    async fn test_version_dir_exists() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join("Geo-DB_20240108")).unwrap();
+        std::fs::create_dir(root.path().join("other_1")).unwrap();
+
+        let exists = |name: &'static str| {
+            let base_path = root.path().to_path_buf();
+            async move { version_dir_exists(&base_path, name).await }
+        };
+
+        assert!(exists("Geo-DB_20240108").await.unwrap());
+        assert!(exists("other_1").await.unwrap());
+        assert!(!exists("Geo-DB_20240107").await.unwrap());
+
+        if !ignores_case(root.path()) {
+            assert!(!exists("geo-db_20240108").await.unwrap());
+            return;
+        }
+
+        let message = exists("geo-db_20240108").await.unwrap_err().to_string();
+
+        assert_eq!(
+            message,
+            format!(
+                "{} holds \"Geo-DB_20240108\", which is the database directory \
+                 \"geo-db_20240108\" in other upper and lower case and the same directory on this \
+                 filesystem. Remove it or choose another database name.",
+                root.path().display()
+            )
+        );
+    }
+
+    /// On a filesystem that ignores case, the directory of another database is neither taken
+    /// for the fetched version nor replaced by it
+    #[tokio::test]
+    async fn test_install_refuses_a_version_dir_in_other_case() {
+        let source = source();
+
+        for replace_broken_db in [false, true] {
+            let root = TempDir::new().unwrap();
+
+            if !ignores_case(root.path()) {
+                return;
+            }
+
+            let (base_path, staging_path) = fetched_into(root.path(), &format!("{VARIANT}.mmdb"));
+            let other_db = base_path.join(STAGED_DIR.to_lowercase());
+            std::fs::create_dir(&other_db).unwrap();
+            std::fs::write(other_db.join("keep"), b"not ours").unwrap();
+            let broken_db = replace_broken_db.then(|| broken_db(&base_path));
+            let before = tree(root.path());
+            let fetched = Fetched {
+                version_dir: STAGED_DIR.to_string(),
+                db_file: source.db_file(&staging_path.join(STAGED_DIR)),
+            };
+
+            let error = Database::install(
+                &source,
+                &base_path,
+                &staging_path,
+                fetched,
+                broken_db.as_deref(),
+            )
+            .await
+            .unwrap_err();
+
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("holds {:?}", STAGED_DIR.to_lowercase())),
+                "{error}"
+            );
+            assert_eq!(tree(root.path()), before);
         }
     }
 }
