@@ -21,7 +21,7 @@ Learn more about Atlas in [**my blog post here**](https://hackernoon.com/ip-geo-
 This is not MongoDB Atlas or Ariga's Atlas schema tool.
 
 This README describes the `main` branch. For a released version, read the README at its tag,
-for example https://github.com/alisinabh/atlas/blob/v0.1.0/README.md.
+for example https://github.com/alisinabh/atlas/blob/v0.2.0/README.md.
 
 ## Features
 
@@ -43,10 +43,10 @@ docker run --rm \
   -e MAXMIND_ACCOUNT_ID={account id here} \
   -e MAXMIND_LICENSE_KEY={license key here} \
   -p 8080:8080 \
-  alisinabh/atlas:v0.1.0
+  alisinabh/atlas:v0.2.0
 ```
 
-Replace `v0.1.0` with the newest release, see [Choosing an image version](#choosing-an-image-version).
+Replace `v0.2.0` with the newest release, see [Choosing an image version](#choosing-an-image-version).
 Then look up an address:
 
 ```
@@ -66,11 +66,9 @@ default, and the quick start above uses it.
 
 Every variable is described in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-IP2Location support and the `url` provider are not in a release yet: until a release includes them,
-use the `main` image tag, see [Choosing an image version](#choosing-an-image-version). Atlas was
-run against IP2Location's service on 2026-12-14, with the download token of a free account:
-`DB1LITEMMDB`, `DB11LITEMMDB` and `DBASNLITEMMDB` were downloaded, installed and looked up, and
-each answered the lookup types that the table gives it. IP2Location states that a file can be
+Atlas was run against IP2Location's service on 2026-12-14, with the download token of a free
+account: `DB1LITEMMDB`, `DB11LITEMMDB` and `DBASNLITEMMDB` were downloaded, installed and looked up,
+and each answered the lookup types that the table gives it. IP2Location states that a file can be
 downloaded 5 times per hour, and that the service answers with a text in place of the archive beyond
 that. The limit was not reached in any run of Atlas, so that text has not been seen. Atlas prints the
 start of any text that the service sends in place of an archive. See
@@ -107,7 +105,7 @@ docker run --rm \
   -e DB_NAME=dbip-city \
   -e DB_DOWNLOAD_URL=https://download.db-ip.com/free/dbip-city-lite-2026-12.mmdb.gz \
   -p 8080:8080 \
-  alisinabh/atlas:main
+  alisinabh/atlas:v0.2.0
 ```
 
 Both downloads needed no account. The month of the release (`2026-12`) is part of the URL, so such
@@ -288,7 +286,7 @@ Ready to use examples:
 
 ### Choosing an image version
 
-Pin a release tag, such as `alisinabh/atlas:v0.1.0`, and upgrade deliberately. Do not deploy `latest`.
+Pin a release tag, such as `alisinabh/atlas:v0.2.0`, and upgrade deliberately. Do not deploy `latest`.
 
 To find the newest stable release, ask GitHub. Both of these skip pre-releases:
 
@@ -311,7 +309,7 @@ The image runs `atlas`, which is the same as `atlas server`.
 | `atlas spec` | Writes the OpenAPI specification to `openapi-spec.json` in the current directory. |
 
 To run another command in the container, name the binary:
-`docker run ... alisinabh/atlas:v0.1.0 atlas init`, or `args: ["atlas", "init"]` on Kubernetes.
+`docker run ... alisinabh/atlas:v0.2.0 atlas init`, or `args: ["atlas", "init"]` on Kubernetes.
 
 `atlas spec` needs a writable working directory, which the image does not have. Run it from a source
 build, or fetch `/api-docs/openapi.json` from a running instance instead.

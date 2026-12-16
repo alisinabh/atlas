@@ -7,11 +7,10 @@
 
 services:
   atlas:
-    # IP2Location support is not in a release yet. `main` follows the unreleased `main`
-    # branch. Pin this tag to the first release that includes IP2Location, or a newer one:
+    # Pin a release instead of `latest`. Replace this tag with the newest stable release:
     #   gh release view --repo alisinabh/atlas --json tagName --jq .tagName
     #   https://github.com/alisinabh/atlas/releases/latest
-    image: alisinabh/atlas:main
+    image: alisinabh/atlas:v0.2.0
     restart: unless-stopped
     environment:
       DB_PROVIDER: ip2location
