@@ -53,8 +53,8 @@ Then look up an address:
 curl http://localhost:8080/geoip/lookup/city/8.8.8.8
 ```
 
-[Examples](docs/CONFIGURATION.md#examples) explains the month in the URL and shows the command for
-MaxMind. For IP2Location and other databases, see [Providers](#providers).
+[Examples](docs/CONFIGURATION.md#examples) explains the month in the URL and shows the commands for
+IP2Location and MaxMind. For other databases, see [Providers](#providers).
 
 ## Providers
 

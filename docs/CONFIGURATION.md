@@ -36,6 +36,27 @@ never updated.
 
 ## Examples
 
+### IP2Location
+
+You need an IP2Location account and its download token. The
+[LITE](https://lite.ip2location.com) packages are free.
+
+```
+docker run --rm \
+  -e DB_PROVIDER=ip2location \
+  -e IP2LOCATION_TOKEN={download token here} \
+  -e IP2LOCATION_DB_CODE=DB11LITEMMDB \
+  -p 8080:8080 \
+  alisinabh/atlas:v0.2.0
+```
+
+`DB11LITEMMDB`, the default, answers `city` and `country`. For the other packages, see
+[IP2Location packages](#ip2location-packages). IP2Location limits how often a file can be
+downloaded, and without a volume on `DB_PATH` every start downloads the package again.
+[`examples/compose-ip2location.yaml`](../examples/compose-ip2location.yaml) keeps the database on a
+volume. IP2Location LITE requires attribution, see
+[Database licences](../README.md#database-licences).
+
 ### DB-IP Lite, without an account
 
 The [quick start](../README.md#quick-start) runs Atlas with the free
