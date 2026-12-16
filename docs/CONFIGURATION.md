@@ -147,3 +147,30 @@ The stored headers are those of one URL: `http-validators` also holds a fingerpr
 were sent for, a 64-bit hash that is not a secure one. After `DB_DOWNLOAD_URL` has changed, the
 first check downloads the whole file, and Atlas installs it if `DB_PATH` holds no directory of its
 build date. The checks after that are conditional again.
+
+## Common mistakes
+
+- **Every result is `null`.** The lookup type does not match the database. `asn`, `isp` and the other
+  types each need an instance with the matching `MAXMIND_DB_VARIANT`, or with IP2Location the
+  matching `IP2LOCATION_DB_CODE`, see [Providers](../README.md#providers). A BIN package answers
+  `ip2location` or `ip2proxy`, not `city`. A file from a URL that does not have MaxMind's record
+  layout only answers `raw`.
+- **The container restarts in a loop on first start.** It has no database and cannot download one.
+  Check `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY`, or with IP2Location `IP2LOCATION_TOKEN` and
+  `IP2LOCATION_DB_CODE`, or with `DB_PROVIDER=url` `DB_NAME` and `DB_DOWNLOAD_URL`, and that the
+  volume is writable for user `65534`.
+- **A database from a URL that is never updated.** A URL that names a release, as the month in a
+  DB-IP Lite URL does, does not lead to the next release. Change `DB_DOWNLOAD_URL` when a new one
+  is out.
+- **Another database under the same `DB_NAME`.** If you point `DB_DOWNLOAD_URL` at another database,
+  give it another `DB_NAME` too. Atlas takes a file under the same name for a release of the
+  installed database, and does not install it if it has the same build date. On a filesystem that
+  ignores upper and lower case, a directory in `DB_PATH` whose name differs from
+  `{DB_NAME}_{YYYYMMDD}` only in case stops the download with an error that names it: remove that
+  directory or choose another `DB_NAME`.
+- **A health check that runs `curl` or `wget` inside the container.** The image has neither. Check
+  `/health` over HTTP from outside the container.
+- **No volume on `DB_PATH`.** The database is downloaded again on every restart.
+- **Deploying `latest`.** Pin a release, see
+  [Choosing an image version](../README.md#choosing-an-image-version).
+- **Exposing Atlas publicly.** It has no authentication.
