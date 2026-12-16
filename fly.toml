@@ -31,6 +31,15 @@ primary_region = 'yyz'
   SWAGGER_UI_ENABLED = "true"
   DB_UPDATE_INTERVAL_SECONDS = "259200"
   DB_REMOVE_OLD_VERSIONS = "true"
+  METRICS_ENABLED = "true"
+  METRICS_PORT = "9090"
+
+# Fly's managed Prometheus scrapes this port over the private network every 15 s.
+# It is not in http_service, so it cannot be reached from the internet. The
+# metrics show in Fly's managed Grafana at https://fly-metrics.net.
+[metrics]
+  port = 9090
+  path = "/metrics"
 
 [mounts]
   source = "atlas_db_data"
